@@ -44,11 +44,13 @@
 - [ ] Параметры: wall thickness, accuracy, cell size, structure radius.
 - [ ] После вызова ждать завершение `TASK_HOLLOW_MESH` в логе; проверить
       фактическое поле/геометрию, а не только возврат вызова.
-- [ ] Для Punch после PWS-Hollow: перед Apply/Update выставить
-      `HollowPunchingWindow.latticeStructure=2` (в `pw_hollow` —
-      `lattice_structure=2`). Это даёт чистый двухслойный меш
-      (verified: 494 вершины/980 треугольников, части 66+428); при 0
-      появляется внутренняя часть/решётка (1589 вершин) и Punch падает.
+- [ ] Для BCC-моделей (режим по умолчанию, `lattice_structure=0`, CS=10.0,
+      SR=1.0) Punch РАБОТАЕТ: проверено 9 отверстий на полой модели с
+      решёткой и стенкой 1.5 мм (`d1=3, d2=2, l1=2, l2=1.5, keep=False`).
+      `lattice_structure=2` отключает решётку и даёт чистый двухслойный меш
+      (494 вершины/980 треугольников, части 66+428) — использовать только
+      когда нужна именно пустая оболочка без infill. Не считать это
+      обязательным условием для Punch.
 - [ ] `L2` должна соответствовать толщине стенки (verified: стенка 2 мм,
       `L2=2.0`); при `L2=5.0` PWS через ~31 с после `createShape` даёт
       `onPerforationError` и `startCrashReport`. Для других стенок
@@ -63,8 +65,9 @@
       `model_id` (или выделите ровно одну). Bridge сопоставляет модели по id
       с `osg_model_transform` в порядке BFS picker-камеры (проверено на двух
       solid-копиях).
-- [ ] Целевая модель — solid, pre-hollowed STL или PWS-Hollow с clean-настройкой
-      из §3 (verified `pw_hollow(... lattice_structure=2)` → `pw_punch(... l2=2)`).
+- [ ] Целевая модель — solid, pre-hollowed STL или PWS-Hollow из §3: проверены
+      и BCC (`lattice_structure=0`, l2 по стенке), и clean-оболочка
+      (`lattice_structure=2` → `pw_punch(... l2=2)`).
 - [ ] Точка `(point_x, point_y, point_z)` задана в **мировых координатах PWS**
       и лежит на поверхности целевой модели; нормаль направлена наружу.
       Проверка идёт по `pw_geometry`/треугольникам; точка дальше 0.75 мм от
@@ -196,7 +199,9 @@ pw_punch(point_x, point_y, point_z,
 `keep=False`: 66→114 вершин, 128→224 треугольника, новых моделей нет.
 `pw_geometry`, `pw_delete`, `pw_scale`, `pw_mirror` проверены.
 
-PWS-Hollow → Punch закрыт: clean-Hollow (`lattice_structure=2`) + L2 по
-толщине стенки (2 мм → L2=2.0) даёт `success:true` для keep=True и keep=False
-на публичном пути `pw_hollow` → `pw_punch`. Ошибка при infill/большом L2 —
-неверные параметры, не блокер. MCP-сервер пока не зарегистрирован в DSH-профиле.
+PWS-Hollow → Punch закрыт для обоих режимов: BCC (`lattice_structure=0`,
+стенка 1.5 мм, CS=10, SR=1, L2=1.5, `keep=False`, 9 успешных Punch) и
+clean-оболочка (`lattice_structure=2`, стенка 2 мм, L2=2.0, keep=True/False).
+Ошибка возникает не из-за самой BCC-решётки, а от неверных параметров
+(`L2` больше локальной стенки или неподходящая точка/нормаль).
+MCP-сервер пока не зарегистрирован в DSH-профиле.

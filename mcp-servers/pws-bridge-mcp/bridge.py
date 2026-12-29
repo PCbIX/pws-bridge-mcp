@@ -658,14 +658,15 @@ class PWSBridge:
 
     def hollow(self, wall_thickness_mm: float | None = None,
                accuracy_mm: float | None = None,
-               cell_size_mm: float | None = None,
-               structure_radius_mm: float | None = None,
-               lattice_structure: int | None = None) -> dict[str, Any]:
+               cell_size_mm: float | None = 10.0,
+               structure_radius_mm: float | None = 1.0,
+               lattice_structure: int | None = 0) -> dict[str, Any]:
         """Set Hollow panel spinboxes and press its internal Apply/Update button.
         PWS quantizes the spinboxes to its step; the read-back values are returned.
-        lattice_structure is PWS's HollowPunchingWindow.latticeStructure value;
-        2 produced a clean two-shell hollow in testing (0 was the default with
-        an additional internal infill part)."""
+        lattice_structure is PWS's native HollowPunchingWindow.latticeStructure
+        value: 0 = BCC (default), 1 = FCC, 2 = None (clean two-shell hollow).
+        The defaults here are BCC with CS=10.0 mm and SR=1.0 mm. Pass None to
+        leave a particular control at its current value."""
         root = self.find_node("HollowPunchingWindow_")
         if not root:
             self.click_button("Hollow/Punch")
@@ -1337,6 +1338,37 @@ class PWSBridge:
             props = {}
         return {"present": True, "visible": visible, **props}
 
+    def _failed_hole_dialog_state(self) -> dict[str, Any]:
+        node = self.find_node("FailedToAddHoleDialog")
+        if not node:
+            return {"present": False, "visible": False, "title": "",
+                    "description": "", "address": None}
+        visible = False
+        try:
+            visible = bool(self.request(
+                "qvisible %s item" % node["address"]).get("visible", False))
+        except BridgeError:
+            pass
+        title = description = ""
+        try:
+            title = self.property(node["address"], "title").get("value", "")
+            description = self.property(
+                node["address"], "description").get("value", "")
+        except BridgeError:
+            pass
+        return {"present": True, "visible": visible, "title": title,
+                "description": description, "address": node["address"]}
+
+    def _dismiss_failed_hole_dialog(self) -> bool:
+        state = self._failed_hole_dialog_state()
+        if state.get("present") and state.get("visible"):
+            try:
+                self.call_address(state["address"], "close")
+                return True
+            except BridgeError:
+                pass
+        return False
+
     def punch(self, point_x: float, point_y: float, point_z: float,
               normal_x: float = 0.0, normal_y: float = 0.0,
               normal_z: float = 1.0, d1: float = 4.0,
@@ -1368,6 +1400,9 @@ class PWSBridge:
             raise BridgeError(
                 "another PWS operation is still running: %s" %
                 busy.get("processMsg", ""))
+        # A closed QML error popup keeps its last title/description text.
+        # Close any popup that is actually visible before starting anew.
+        self._dismiss_failed_hole_dialog()
 
         model, model_transform = self._choose_model(model_id)
         surface = self._validate_surface_point(point, normal, int(model["id"]))
@@ -1453,16 +1488,12 @@ class PWSBridge:
         error = any("onPerforationError" in line for line in lines)
         completed = any("onModelPerforated" in line for line in lines)
 
-        dialog_title = dialog_desc = ""
-        dlg = self.find_node("FailedToAddHoleDialog")
-        if dlg:
-            try:
-                dialog_title = self.property(
-                    dlg["address"], "title").get("value", "")
-                dialog_desc = self.property(
-                    dlg["address"], "description").get("value", "")
-            except BridgeError:
-                pass
+        dialog = self._failed_hole_dialog_state()
+        dialog_visible = bool(dialog.get("visible"))
+        dialog_title = dialog.get("title", "") if dialog_visible else ""
+        dialog_desc = dialog.get("description", "") if dialog_visible else ""
+        if dialog_visible:
+            self._dismiss_failed_hole_dialog()
         after = self.model_list()
         new_models = [m for m in after if m.get("id") not in before_ids]
 
@@ -1498,6 +1529,7 @@ class PWSBridge:
             "log": lines[-6:],
             "dialog": dialog_desc,
             "dialog_title": dialog_title,
+            "dialog_visible": dialog_visible,
             "progress": progress,
             "backend": "native PWS point/normal + GizmoController::perforate (no mouse)",
         }

@@ -469,13 +469,18 @@ def pw_prepare(paths: list[str], protect: dict = None, overhang_deg: float = 30.
 
 @mcp.tool()
 def pw_hollow(wall_thickness_mm: float = None, accuracy_mm: float = None,
-              cell_size_mm: float = None, structure_radius_mm: float = None,
-              lattice_structure: int = None) -> str:
+              cell_size_mm: float = 10.0, structure_radius_mm: float = 1.0,
+              lattice_structure: int = 0) -> str:
     """Hollow the selected PWS model through the in-app Hollow/Punch panel.
     Sets the requested spinbox values, presses Apply/Update and reports read-back values
-    plus the TASK_HOLLOW_MESH log evidence. For a hollow that `pw_punch` can
-    reliably perforate use a clean shell: lattice_structure=2 (tested) and a
-    groove depth L2 not greater than the wall thickness (e.g. wall=2, l2=2)."""
+    plus the TASK_HOLLOW_MESH log evidence.
+
+    Defaults are BCC infill (lattice_structure=0), cell size CS=10.0 mm and
+    structure radius SR=1.0 mm. lattice_structure accepts the native PWS enum:
+    0=BCC, 1=FCC, 2=None (clean two-shell hollow); pass None to leave it unchanged.
+    BCC hollows can be perforated with `pw_punch` when the point/normal lie on the
+    real wall and groove depth L2 does not exceed the wall thickness (verified on
+    a 1.5 mm wall with L2=1.5)."""
     return _json(bridge().hollow(wall_thickness_mm, accuracy_mm,
                                  cell_size_mm, structure_radius_mm,
                                  lattice_structure))
@@ -497,11 +502,13 @@ def pw_punch(point_x: float, point_y: float, point_z: float,
     through QmlHollowPunch. Pass model_id for a multi-model plate, otherwise
     select exactly one model (or keep a single model). The point is validated
     against the target mesh (<=0.75 mm) before the worker is started.
-    Verified on solid and pre-hollowed STL and on PWS-Hollow made with a clean
-    shell (pw_hollow(..., lattice_structure=2)) and groove depth L2 matching
-    the wall thickness (e.g. wall=2, l2=2); keep=True and keep=False both pass.
-    With infill enabled or L2 larger than the local shell, PWS 4.3.0 can report
-    onPerforationError / startCrashReport.
+    Verified on solid and pre-hollowed STL, on a clean two-shell PWS-Hollow
+    (lattice_structure=2), and on a BCC PWS-Hollow (lattice_structure=0 default,
+    wall=1.5, CS=10, SR=1) with groove depth L2 matching the wall thickness.
+    keep=True and keep=False both pass. With L2 larger than the local shell, PWS
+    4.3.0 can report onPerforationError / startCrashReport. A point on a steep or
+    narrow top shelf can be rejected as `Shell is too deep`; prefer a real vertical
+    wall immediately below the rim when the top shelf itself is too narrow.
     """
     return _json(bridge().punch(point_x, point_y, point_z,
                                 normal_x, normal_y, normal_z,

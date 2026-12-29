@@ -25,13 +25,13 @@ Unlike UI-automation wrappers, the bridge exposes application operations directl
 | Geometry inspection | `pw_geometry` | Read the live OSG mesh in world coordinates: bounds, parts, vertex/triangle counts, vertices, triangles and optional face normals. Used to choose and validate Punch points. |
 | Transforms and orientation | `pw_layout`, `pw_rotate`, `pw_orient`, `pw_scale`, `pw_mirror` | Layout models on the plate; incremental X/Y/Z rotation; scale via per-axis multipliers; mirror on X/Y/Z with vertex-level verification; compute and bake a resin-print orientation into an `_oriented.stl`. |
 | Mesh repair and preparation | `pw_repair`, `pw_support`, `pw_prepare` | Repair models flagged by PWS; automatic supports with Light/Medium/Heavy factory scripts, critical angle and platform-only mode; end-to-end orient → import → repair → support → layout pipeline. |
-| Hollow and Punch | `pw_hollow`, `pw_punch` | PWS Hollow with wall thickness, accuracy, cell size, structure radius and `lattice_structure`; parametric native Punch from a world-space point and outward normal, with D1/D2/L1/L2, Keep Hole, optional `model_id` for multi-model plates, validation against the target mesh and no mouse input. |
+| Hollow and Punch | `pw_hollow`, `pw_punch` | PWS Hollow with wall thickness, accuracy, cell size, structure radius and native `lattice_structure` (0=BCC default, 1=FCC, 2=None); defaults BCC with CS=10.0 mm and SR=1.0 mm. Parametric native Punch from a world-space point and outward normal, with D1/D2/L1/L2, Keep Hole, optional `model_id` for multi-model plates, validation against the target mesh and no mouse input. |
 | Printer and resin settings | `pw_printer`, `pw_resins`, `pw_resin`, `pw_print_settings` | Active printer profile and read-only cross-check against the installed PWS machine profile; factory resin preset summaries and full details; live print-option flags and definitions. |
 | Slicing and camera | `pw_slice`, `pw_save_slice`, `pw_check_slice`, `pw_screenshot` | Start slicing in PWS; save the sliced file (PWS Save dialog for the filename); independent UVtools check for suction cups, traps, islands and empty layers; app-camera snapshots (not desktop screenshots). |
 | Application lifecycle and diagnostics | `pw_launch`, `pw_events`, `pw_recovery`, `pw_open_scene`, `pw_env`, `pw_scan`, `pw_controls` | Launch PWS and pass startup dialogs; read event/log tail and pending modals; control Scene File recovery and Open Scene dialogs; report bridge environment, loaded objects and internal controller inventory. |
 
 All listed tools are implemented in `mcp-servers/pws-bridge-mcp/server.py`.
-`pw_punch` is verified on solid, pre-hollowed and clean PWS-Hollow meshes;
+`pw_punch` is verified on solid, pre-hollowed, BCC PWS-Hollow and clean PWS-Hollow meshes;
 the verified PWS-Hollow recipe is below. `pw_save_slice` still uses PWS's
 native Save dialog for the filename; `pw_screenshot` returns the app-camera
 image, not a desktop capture.
@@ -76,16 +76,23 @@ The repository does not modify any MCP client or host profile.
 
 ## PWS-Hollow → Punch: verified parameters
 
-Punch needs a clean two-shell hollow and a groove depth matched to the wall:
+BCC is the default (`lattice_structure=0`, CS=10.0 mm, SR=1.0 mm). Keep the
+groove depth L2 within the wall thickness and place the Punch on the real wall:
 
 ```python
-pw_hollow(wall_thickness_mm=2.0, accuracy_mm=1.0, cell_size_mm=8.0,
-          structure_radius_mm=2.0, lattice_structure=2)
-pw_punch(-0.988533, 3.706999, 8.0, normal_z=1.0,
-         d1=4.0, d2=2.0, l1=2.0, l2=2.0, keep=True)
+pw_hollow(wall_thickness_mm=1.5, accuracy_mm=1.0,
+          cell_size_mm=10.0, structure_radius_mm=1.0,
+          lattice_structure=0)          # BCC
+pw_punch(point_x, point_y, point_z, normal_x=0, normal_y=1, normal_z=0,
+         d1=3.0, d2=2.0, l1=2.0, l2=1.5, keep=False)
 ```
 
-`lattice_structure=2` produces a clean two-shell PWS hollow (494 vertices / 980 triangles in the test); `lattice_structure=0` leaves an internal infill part (1589 vertices in the test). With infill enabled or `L2=5.0` on the 2 mm wall, PWS reports `onPerforationError` and eventually crashes; with the settings above both `keep=True` (new `*_keep1` model) and `keep=False` (original mesh changes 494→554 vertices, 980→1104 triangles) complete with `onModelPerforated` and no error. The point matters: use `pw_geometry` to choose and validate a suitable surface point.
+Native `lattice_structure=0` is BCC and creates the internal lattice; `2` disables it for a clean two-shell hollow (494 vertices / 980 triangles in one test); `1` is FCC. Verified through the public tools:
+
+- BCC dispenser wall 1.5 mm, CS=10, SR=1: nine `keep=False` Punches at z=83 with `d1=3, d2=2, l1=2, l2=1.5` all succeeded and left the internal lattice part unchanged.
+- Clean shell wall 2 mm: `keep=True` created a `*_keep1` model and `keep=False` changed 494→554 vertices / 980→1104 triangles, both marked `onModelPerforated` with no error.
+
+`L2=5.0` on the 2 mm wall caused `onPerforationError` and a crash report. The point matters: use `pw_geometry` to choose and validate a real surface point; a narrow top shelf can be rejected as `Shell is too deep`, so choose a vertical wall just below the rim when needed.
 
 ## Notes
 

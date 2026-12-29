@@ -30,8 +30,8 @@ the in-process QObject bridge is the control channel.
 | `pw_mirror` | RightClickMenuSubMirror/QmlMirror `x/y/z` toggles; verified that `xMirror` actually changes vertex coordinates |
 | `pw_orient` | `orient.py` + bridge model import |
 | `pw_prepare` | orient → load → repair → support → layout (verified end-to-end, 180 s on asymmetric.stl) |
-| `pw_hollow` | Hollow/Punch panel: sets `Wall Thickness/Accuracy/Cell Size/Structure Radius` spinboxes, optional `lattice_structure` (`HollowPunchingWindow.latticeStructure`), presses Apply/Update, verifies `TASK_HOLLOW_MESH` in the log. For `pw_punch` use `lattice_structure=2` (clean two-shell hollow, tested). |
-| `pw_punch` | parametric Punch from a world-space surface point + outward normal + D1/D2/L1/L2/Keep; optional `model_id` for multi-model plates; validates the point against the target mesh; native `GizmoController::perforate()`, no mouse. Verified on solid `asymmetric.stl` (`keep=True` and `keep=False`), on pre-hollowed `asymmetric.hollow.stl`, on two solid models (only the target changed), and on PWS-Hollow (`lattice_structure=2`, `L2=2.0`, both keep modes; see recipe below). |
+| `pw_hollow` | Hollow/Punch panel: sets `Wall Thickness/Accuracy/Cell Size/Structure Radius` spinboxes, native `lattice_structure` (`HollowPunchingWindow.latticeStructure`: 0=BCC default, 1=FCC, 2=None), presses Apply/Update, verifies `TASK_HOLLOW_MESH` in the log. Defaults: BCC, CS=10.0 mm, SR=1.0 mm. |
+| `pw_punch` | parametric Punch from a world-space surface point + outward normal + D1/D2/L1/L2/Keep; optional `model_id` for multi-model plates; validates the point against the target mesh; native `GizmoController::perforate()`, no mouse. Verified on solid `asymmetric.stl` (`keep=True` and `keep=False`), on pre-hollowed `asymmetric.hollow.stl`, on two solid models (only the target changed), and on PWS-Hollow with both BCC (`lattice_structure=0`, wall 1.5 mm, L2=1.5) and a clean shell (`lattice_structure=2`, L2=2.0). See recipe below. |
 | `pw_repair` | `AppGlobal.fixModelByIds(QList<int>)` |
 | `pw_support` | `QmlSupport.genAutoSupport`; `script` applies factory `Light/Medium/Heavy` (70 fields from support_config.json), `support_angle` writes `SupportAnchors.criticalAngle.currentValue`, `platform_only` sets `autoSupportType` |
 | `pw_printer`, `pw_resins`, `pw_resin` | printer profile and factory resin data |
@@ -124,26 +124,29 @@ Geometry and scene extensions:
 - With several models, `pw_punch`/`pw_geometry` map sorted model ids to the
   `osg_model_transform` nodes found in scene order (verified in the two-model test).
 
-**PWS-Hollow recipe (verified):** make a clean two-shell hollow and match the
-groove depth to the wall:
+**PWS-Hollow recipe (verified):** BCC is the default; keep the groove depth L2
+within the wall thickness and place the Punch on the actual wall:
 
 ```python
-pw_hollow(wall_thickness_mm=2.0, accuracy_mm=1.0, cell_size_mm=8.0,
-          structure_radius_mm=2.0, lattice_structure=2)
-pw_punch(-0.988533, 3.706999, 8.0, normal_z=1.0,
-         d1=4.0, d2=2.0, l1=2.0, l2=2.0, keep=True)
+pw_hollow(wall_thickness_mm=1.5, accuracy_mm=1.0,
+          cell_size_mm=10.0, structure_radius_mm=1.0,
+          lattice_structure=0)             # BCC
+pw_punch(point_x, point_y, point_z, normal_x=0, normal_y=1, normal_z=0,
+         d1=3.0, d2=2.0, l1=2.0, l2=1.5, keep=False)
 ```
 
-Verified through the public tools on `asymmetric.stl`: `keep=True` created
-`asymmetric.stl_keep1`; `keep=False` left one model and changed the mesh
+Verified through the public tools on `asymmetric.stl` (clean shell): `keep=True`
+created `asymmetric.stl_keep1`; `keep=False` left one model and changed the mesh
 (494→554 vertices, 980→1104 triangles), both with `onModelPerforated` and no
-error. `lattice_structure=2` changed the hollow from three parts (outer shell,
-inner shell + internal infill, e.g. 1,589 vertices) to a clean 494-vertex
-two-shell hollow. With infill left on or with `L2=5.0` on the 2 mm wall, PWS
-returned `onPerforationError` after about 31 s and then `startCrashReport`; those
-are wrong parameters for this Punch, not a failure of solid/pre-hollowed Punch.
-Points still have to be chosen on the target shell via `pw_geometry`; an arbitrary
-top-face point can be unsuitable.
+error. `lattice_structure=2` produces a clean two-shell hollow (494 vertices in
+that test), while native `lattice_structure=0` is BCC and adds the internal
+lattice part. On the hollow 1.5 mm BCC dispenser (CS=10, SR=1), nine
+`keep=False` Punches at z=83 with `d1=3, d2=2, l1=2, l2=1.5` all succeeded;
+the lattice part remained byte-for-byte unchanged in the geometry snapshot.
+With `L2=5.0` on a 2 mm wall, PWS returned `onPerforationError` after about 31 s
+and then `startCrashReport`. Points still have to be chosen on the target shell
+via `pw_geometry`; a narrow top shelf can be rejected with `Shell is too deep`,
+in which case choose a vertical wall just below the rim.
 
 Do not pass `PerforationParas.getParas()` to `AppGlobal.perforateModel`: that is the
 raw internal parameter struct and crashes PWS. Calling `AppGlobal.perforateModel`

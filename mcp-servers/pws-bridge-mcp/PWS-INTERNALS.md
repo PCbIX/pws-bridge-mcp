@@ -87,11 +87,17 @@ in-process bridge. Термины: **verified** — проверено на жи
 > Все успешные случаи дали `onModelPerforated` без `onPerforationError`,
 > без `Failed to Add Hole`; `GlobalProgressBar` в итоге не видим.
 >
-> **PWS-Hollow recipe (verified, round 83):**
-> - `HollowPunchingWindow.latticeStructure = 2` перед `pw_hollow` даёт
->   чистый двухслойный Hollow (в тесте 494 вершины / 980 треугольников,
->   части 66+428). При значении 0 (по умолчанию) появляется третья
->   внутренняя часть/решётка (в тесте 1589 вершин).
+> **PWS-Hollow recipe (verified, round 83; уточнено round 85):**
+> - Нативный enum `HollowPunchingWindow.latticeStructure`: `0 = BCC`
+>   (по умолчанию, создаёт внутреннюю решётку), `1 = FCC`,
+>   `2 = None` (чистый двухслойный Hollow без решётки). Mapping подтверждён
+>   по панели (при native 0 выбран UI BCC), по трём частям геометрии для 0
+>   и 494 вершинам/980 треугольникам для 2. Для 1 отдельная геометрия
+>   не проверялась.
+> - `pw_hollow` использует BCC по умолчанию: `lattice_structure=0`,
+>   `cell_size_mm=10.0`, `structure_radius_mm=1.0`. Punch на BCC работает:
+>   на модели со стенкой 1.5 мм и решёткой успешно 9 отверстий при
+>   `d1=3, d2=2, l1=2, l2=1.5, keep=False`.
 > - `L2` должна соответствовать толщине стенки. Для стенки 2 мм успешно
 >   `L2=2.0`; при `L2=5.0` PWS через ~31 с после `createShape` выдаёт
 >   `onPerforationError` и затем `startCrashReport`.
@@ -270,13 +276,16 @@ commandRedoModelPunch(command_model_punch*)
   изменил x-координаты вершин (`-12.25 → 11.75`), bounds остались прежними.
   `source` после операции не очищается: `setprop_addr` не умеет пустую строку;
   submenu остаётся загруженным, но скрыт (`menuMgr.visible=false`).
-- **Hollow UI:** `QQuickRectangle_QML_491.currentIndex` — Filter Type
-  (0=Number, 1=Volume, 2=None); `QQuickRectangle_QML_492.fillType` — Infill
-  Structure (0=None, 1=BCC, 2=FCC). Для Punch важен `HollowPunchingWindow.latticeStructure`:
-  `2` перед Hollow даёт чистый двухслойный меш (494 вершины/980 треугольников),
-  `0` — меш с дополнительной внутренней частью (1589 вершин). Установка только
-  `fillType=0` без `latticeStructure` не убирала внутреннюю часть. Bridge
-  `pw_hollow` теперь принимает `lattice_structure`.
+- **Hollow UI:** `QQuickRectangle_QML_494.currentIndex` — Filter Type
+  (0=Number, 1=Volume, 2=None); `QQuickRectangle_QML_495.fillType` — Infill
+  Structure (0=None, 1=BCC, 2=FCC). Для результата Hollow важен нативный
+  `HollowPunchingWindow.latticeStructure`: `0=BCC` (default, с внутренней
+  решёткой), `1=FCC`, `2=None` (чистый двухслойный меш, 494 вершины/980
+  треугольников; `0` давал три части). При чтении панели native `0`
+  соответствовал UI `fillType=1` (BCC); прямое присваивание `latticeStructure`
+  не обновляло `fillType` (это отдельное UI-свойство), поэтому ориентироваться
+  на нативный enum и фактическую геометрию. Bridge `pw_hollow` принимает
+  `lattice_structure`; по умолчанию 0 (BCC), CS=10.0, SR=1.0.
 
 ## 6. Слайсинг и сохранение
 
