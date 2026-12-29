@@ -1,0 +1,202 @@
+# PWS action requirements / чеклист перед каждым действием
+
+Правило: перед любым действием в PWS открыть этот файл и проверить пункты.
+Не полагаться на предыдущий вызов, память или предположение о состоянии GUI.
+После действия фиксировать фактические результаты (модели, лог, диалог).
+
+## 0. Общие проверки перед действием
+
+- [ ] PWS запущен; bridge/pipe отвечает.
+- [ ] Знать **точное** число моделей и их имена (`pw_models`); для операций с одной
+      моделью на сцене должна быть ровно одна, без случайных дублей.
+- [ ] Нет активного transform-gizmo, если действие не про трансформацию.
+- [ ] Нет висящего `GlobalProgressBar`/модалки, влияющей на действие.
+- [ ] Не использовать реальный курсор мыши; фоновый ввод — только если он реально
+      принимается PWS (проверить чтением состояния). `pwlib._smooth_move` —
+      реальный курсор, запрещён без явного разрешения.
+- [ ] Не выполнять повторный `pw_open` без `clear_scene`, если сцена не пуста.
+- [ ] После сбоя/исключения — проверить, жив ли PWS, и перезапустить при
+      необходимости.
+
+## 1. Загрузка / открытие / очистка
+
+- [ ] `pw_open(path, clear_scene=True)` — только на пустой сцене или после
+      успешного `pw_clear_scene`.
+- [ ] `pw_clear_scene` не вызывать при активном transform-gizmo: он может
+      блокировать очистку (timeout).
+- [ ] После загрузки проверить `pw_models`: count и имена.
+- [ ] Стартовые диалоги (`Scene File`, `Open Scene`) обрабатывать через
+      `pw_launch`/`pw_recovery`/`pw_open_scene`; не продолжать при открытой
+      модалке.
+
+## 2. Выбор модели
+
+- [ ] Список: `pw_select('all')` или по id.
+- [ ] Не считать выбор в списке привязкой к transform-gizmo/Punch.
+- [ ] `GizmoController.bindSelectedModel`/`toolBtnClicked` не использовать для
+      Punch: это transform-gizmo (стрелки move/rotate/scale).
+
+## 3. Hollow
+
+- [ ] Панель `Hollow/Punch` открыта.
+- [ ] Вкладка/секция **Hollow** активна (не Punch).
+- [ ] Одна выбранная модель.
+- [ ] Параметры: wall thickness, accuracy, cell size, structure radius.
+- [ ] После вызова ждать завершение `TASK_HOLLOW_MESH` в логе; проверить
+      фактическое поле/геометрию, а не только возврат вызова.
+- [ ] Для Punch после PWS-Hollow: перед Apply/Update выставить
+      `HollowPunchingWindow.latticeStructure=2` (в `pw_hollow` —
+      `lattice_structure=2`). Это даёт чистый двухслойный меш
+      (verified: 494 вершины/980 треугольников, части 66+428); при 0
+      появляется внутренняя часть/решётка (1589 вершин) и Punch падает.
+- [ ] `L2` должна соответствовать толщине стенки (verified: стенка 2 мм,
+      `L2=2.0`); при `L2=5.0` PWS через ~31 с после `createShape` даёт
+      `onPerforationError` и `startCrashReport`. Для других стенок
+      подбирать/проверять `L2` по `pw_geometry`.
+
+## 4. Punch — параметрический native-путь (verified 2026-12-29)
+
+### 4.1. Предусловия
+
+- [ ] PWS запущен, bridge/pipe отвечает.
+- [ ] На плате может быть несколько моделей; для multi-model передайте
+      `model_id` (или выделите ровно одну). Bridge сопоставляет модели по id
+      с `osg_model_transform` в порядке BFS picker-камеры (проверено на двух
+      solid-копиях).
+- [ ] Целевая модель — solid, pre-hollowed STL или PWS-Hollow с clean-настройкой
+      из §3 (verified `pw_hollow(... lattice_structure=2)` → `pw_punch(... l2=2)`).
+- [ ] Точка `(point_x, point_y, point_z)` задана в **мировых координатах PWS**
+      и лежит на поверхности целевой модели; нормаль направлена наружу.
+      Проверка идёт по `pw_geometry`/треугольникам; точка дальше 0.75 мм от
+      поверхности отклоняется до запуска worker.
+- [ ] Нет видимого `GlobalProgressBar` от предыдущей операции: `pw_punch` ждёт
+      его скрытия до заданного `timeout_s`, затем работает.
+- [ ] Не использовать мышь/UI-клик/Pick для получения результата Punch.
+
+### 4.2. Публичный вызов
+
+```text
+pw_punch(point_x, point_y, point_z,
+         normal_x=0.0, normal_y=0.0, normal_z=1.0,
+         d1=4.0, d2=2.0, l1=2.0, l2=5.0,
+         keep=True, timeout_s=20.0, model_id=None)
+```
+
+Точка и нормаль — не экранные координаты. Инструмент не зависит от камеры,
+`setPointerInsideView`, `AppPicker`, `AppGlobal.setPoint` или QML-объекта
+`PerforationParas` как источника pick-точки.
+
+### 4.3. Что делает bridge
+
+- [ ] Задаёт `QmlHollowPunch`: `outDiameter`, `insideDiameter`,
+      `extenLengthL1`, `grooveDepthL2`, `keppHole`; вызывает `setParas()`.
+- [ ] `qmlHollowPunch.currentPage=1`, `HollowPunchingWindow.updateType()`,
+      затем `GizmoController.enablePerforation()` и
+      `storePerfoationParas(PerforationParas*)`; после store — пауза ≥0.3 с.
+- [ ] Находит активный `slice_manager::osg_model_transform` BFS-обходом
+      поддерева picker-камеры (`*(mainwindow+0x3b6ba20)+0x250`), только по
+      group-подобным классам и с RTTI-проверкой. QML-блок
+      `PerforationParas+0x28→+0x20` для этого **не подходит** (пустой
+      экземпляр).
+- [ ] Сначала выбирает целевую модель (`select(model_id)`), затем валидирует
+      точку по её мешу и только потом готовит Punch.
+- [ ] Пишет в `GizmoController`: `+0x138` normal (3 float), `+0x144` point
+      (3 float), `+0x160` найденный `osg_model_transform*`, `+0x188=1`;
+      проверяет, что `+0x189=1`, `+0x18a=0`.
+- [ ] Вызывает preview-функцию RVA `0x4dbbb0` в GUI-потоке, получает
+      `GizmoController+0x190` и `PerfParas+0x208`; проверяет, что preview
+      создан.
+- [ ] Вызывает `GizmoController::perforate()` RVA `0x4ef340` в GUI-потоке.
+
+### 4.4. Проверка результата
+
+- [ ] Для `keep=True` появилась новая модель `*_keepN`; для `keep=False`
+      новых моделей нет, а геометрия исходного меша изменилась (verified:
+      66→114 вершин, 128→224 треугольника на solid `asymmetric.stl`).
+- [ ] Для PWS-Hollow verified: clean-Hollow 494→554 вершины / 980→1104
+      треугольника при `keep=False`; `keep=True` даёт `_keep1`. Оба режима
+      проверены публичными `pw_hollow`/`pw_punch`, без ошибок в логе.
+- [ ] Для multi-model изменилась только целевая модель; контрольная осталась
+      прежней (verified: `model_id=1`, модель 0 не изменилась).
+- [ ] В логе после начала операции есть `onModelPerforated` и **нет**
+      `onPerforationError` / `startCrashReport`.
+- [ ] `FailedToAddHoleDialog` пуст; `GlobalProgressBar` в итоге не видим.
+- [ ] `success:true` в ответе `pw_punch` означает одновременное выполнение
+      этих условий.
+- [ ] При ошибке не подменять точку/модель наугад; вернуть фактические
+      `point/normal/model_transform`, лог и состояние диалогов.
+
+### 4.5. Не использовать для результата
+
+- [ ] Старый UI-клик мышью по экранной координате (`pwlib.click_xy`) — только
+      диагностика.
+- [ ] `AppGlobal.perforateModel(PerforationParas* QML-обёртки)` — даёт
+      `Shell is too deep`/падение, так как использует не тот экземпляр модели.
+- [ ] `PerforationParas.getParas()`/`PerfParas` blind offsets,
+      `AppGlobal.setPoint`, `AppPicker` как источник пика.
+- [ ] `GizmoController.bindSelectedModel/toolBtnClicked` — это transform-gizmo,
+      не Punch.
+
+### 4.6. Геометрия и сценовые операции
+
+- [ ] `pw_geometry(model_id, include_mesh, include_normals)` возвращает
+      `bounds`, `parts`, `vertex_count`/`triangle_count`, вершины/треугольники
+      в мировых координатах и (опционально) face normals. Для выбора точки
+      Punch используйте именно эти данные; сверяйте `bounds` с `osgbounds`.
+- [ ] Точка на поверхности должна быть подходящей для Punch: verified
+      `(-0.988533, 3.706999, 8.0)` на asymmetric.stl; вторая точка
+      `(-5.469415, 5.220806, 8.0)` на том же clean-Hollow не прошла.
+- [ ] `pw_delete(target)`: сначала выйти из Punch (кнопка `Edit`,
+      `GizmoController+0x189=0`), затем select + `command_delete_selected_model`.
+      Проверить, что удалена ровно одна модель и меш оставшейся не изменился.
+- [ ] `pw_scale(factor_x, factor_y, factor_z)`: помнить, что QmlScale
+      `scaleX/Y/Z(value)` — **абсолютные размеры**, не множители; bridge
+      умножает текущие размеры на factor, ставит `uniformScale=false` и
+      проверяет before/after.
+- [ ] `pw_mirror(axis, enabled)` — toggle через `RightClickMenuSubMirror`/
+      `QmlMirror`; проверять не только флаг, но и изменившиеся вершины.
+
+## 5. Поддержки / layout / orient / repair
+
+- [ ] Предусловия соответствующего инструмента (одна модель/выбор/параметры).
+- [ ] Панель нужного инструмента активна, если GUI-действие.
+- [ ] После — проверить модели/лог; для slice — `pw_check_slice`/UVtools.
+
+## 6. Слайс
+
+- [ ] Модель подготовлена; support/hollow завершены.
+- [ ] Нет открытых модалок (`pw_events`/`pw_status`).
+- [ ] Нажать штатную `Slice Plate`; ждать `LayerImageService: updated slicer`.
+- [ ] Проверить файл (`pw_check_slice`, UVtools), не считать флаг `bSlicefile`
+      доказательством.
+
+## 7. Сохранение
+
+- [ ] Слайс готов; путь задан; не перезаписывать чужой файл без запроса.
+- [ ] Минимум Win32-диалог PWS `Save to Disk`; проверить размер/файл.
+
+## 8. Запрещено / опасно
+
+- [ ] Реальный курсор/`SetCursorPos`/`pwlib._smooth_move`/`_hover_click`.
+- [ ] `currentPage=1` сам по себе без `updateType`/`enablePerforation`/`storePerfoationParas`.
+- [ ] `GizmoController.bindSelectedModel/toolBtnClicked` как Punch.
+- [ ] Слепые записи в `PerforationParas`/`PerfParas` и вызовы по неизвестным
+      offsets.
+- [ ] Повторный импорт без очистки; удаление при активном Punch без выхода
+      из инструмента (`pw_delete` сначала вызывает Edit).
+- [ ] `PerforationParas.getParas()` в `AppGlobal.perforateModel`.
+- [ ] `FreeLibrary` без `quit` pipe-потока.
+
+## 9. Статус Punch
+
+Параметрический `pw_punch(point, normal, D1/D2/L1/L2/keep, model_id)` работает
+через in-process bridge, без мыши и UI-pick. Подтверждено на solid
+`asymmetric.stl` (`keep=True` и `keep=False`), на pre-hollowed
+`asymmetric.hollow.stl` и на двух solid-моделях (изменена только целевая).
+`keep=False`: 66→114 вершин, 128→224 треугольника, новых моделей нет.
+`pw_geometry`, `pw_delete`, `pw_scale`, `pw_mirror` проверены.
+
+PWS-Hollow → Punch закрыт: clean-Hollow (`lattice_structure=2`) + L2 по
+толщине стенки (2 мм → L2=2.0) даёт `success:true` для keep=True и keep=False
+на публичном пути `pw_hollow` → `pw_punch`. Ошибка при infill/большом L2 —
+неверные параметры, не блокер. MCP-сервер пока не зарегистрирован в DSH-профиле.

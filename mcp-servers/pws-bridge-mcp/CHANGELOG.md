@@ -1,0 +1,390 @@
+# PWS bridge — журнал изменений
+
+Все даты по локальному времени Windows (Europe/Moscow), 2026-12-28/29.
+
+## Раунд 84 — 2026-12-29 (публикация)
+
+- `server.py` теперь можно запускать как самостоятельный stdio MCP-сервер:
+  добавлен `mcp.run(transport="stdio")`, имя сервера `pws-bridge-mcp`,
+  путь к PWS можно переопределить переменной `PWS_EXE`.
+- Для публикации подготовлен самостоятельный бандл: вместе с `pws-bridge-mcp`
+  поставляются нужные support-модули (`orient`, `printer_profile`, `resins`,
+  `uvcheck`), профиль принтера, `resin-shared/resin_uvtools.py`, probe
+  (исходник и DLL), пример модели, `requirements.txt`, `LICENSE` и
+  `run_server.cmd`. Локальные логи, кеши, PDB и snapshot-файлы с машинными
+  путями в репозиторий не входят.
+
+## Раунд 83 — 2026-12-29
+
+**Punch на PWS-Hollow: причина и рабочий рецепт.**
+
+- Найдено, что для Punch после собственного `pw_hollow` PWS 4.3.0 важны
+  параметры Hollow и глубина Punch:
+  - `pw_hollow(..., lattice_structure=2)` делает чистый двухслойный меш
+    (в тесте 494 вершины / 980 треугольников, части 66+428); при
+    `lattice_structure=0` (по умолчанию) появляется третья внутренняя
+    часть/решётка (в тесте 1589 вершин).
+  - `L2` должна соответствовать толщине стенки: для стенки 2 мм успешно
+    `L2=2.0`; при `L2=5.0` PWS через ~31 с после `createShape` выдаёт
+    `onPerforationError` и `startCrashReport`.
+- В `pw_hollow` (bridge/server) добавлен параметр `lattice_structure`.
+  Публичный путь проверен на свежем PWS:
+  `pw_hollow(2.0, 1.0, 8.0, 2.0, lattice_structure=2)` →
+  `pw_punch(-0.988533, 3.706999, 8.0, normal=(0,0,1),
+  d1=4, d2=2, l1=2, l2=2.0)`.
+  - `keep=True`: `success:true`, создана `asymmetric.stl_keep1`,
+    `onModelPerforated`, без `onPerforationError`/`Failed to Add Hole`;
+  - `keep=False`: `success:true`, новых моделей нет, исходный меш изменился
+    494→554 вершины / 980→1104 треугольника, `onModelPerforated`, без ошибок.
+- Ранее наблюдавшиеся падения PWS-Hollow → Punch объясняются неверными
+  параметрами (infill + `L2=5` при стенке 2 мм), а не принципиальной
+  невозможностью Punch на полой модели. Точка тоже должна быть подходящей:
+  повторная точка `(-5.469415, 5.220806, 8.0)` на том же чистом Hollow
+  не прошла; для новых точек использовать `pw_geometry` и проверять
+  локальную геометрию.
+- Документация обновлена: README, PWS-INTERNALS, PWS-ACTION-REQUIREMENTS
+  больше не содержат старой оговорки «PWS-Hollow → Punch не подтверждён».
+
+## Раунд 82 — 2026-12-29
+
+**Punch-расширения, геометрия и сцена.**
+
+- `pw_punch`: добавлены `model_id`, проверка точки по мешу выбранной модели
+  (`surface distance <= 0.75 mm`, AABB + треугольники) и выбор целевой модели
+  перед `enablePerforation`/`storePerfoationParas`. Сопоставление
+  `model_id` ↔ `osg_model_transform` идёт по порядку списка моделей и BFS
+  picker-камеры; на двух сплошных копиях `model_id=1` изменилась только
+  модель 1 (модель 0 не изменилась).
+- `keep=False` проверен на сплошной `asymmetric.stl`: `success:true`,
+  новых моделей нет, исходный меш изменился 66→114 вершин / 128→224
+  треугольника, лог `onModelPerforated` без ошибок.
+- `pw_geometry`: чтение `osg_geometry` через `callptr`
+  (`getVertexArray`, `getPrimitiveSetList`, `getMode`, `getNumIndices`,
+  `getDataPointer`). Возвращает bounds, части,vertices/triangles и
+  опциональные face normals; для solid `asymmetric.stl` — 66/128, bounds
+  `[-12.25,-7.5,0]…[11.75,7.0,8]`; для `asymmetric.hollow.stl` — 5591/11174.
+  World-матрица берётся из `osg_model_transform+0xf0`.
+- `pw_delete`: перед удалением переключает инструмент на `Edit` (сбрасывает
+  `GizmoController+0x189`; иначе `command_delete_selected_model` молча ничего
+  не делает), выделяет одну модель по id/точному имени и удаляет её.
+  Проверено: из двух моделей осталась одна, меш оставшейся не изменился.
+- `pw_scale`: QmlScale `scaleX/Y/Z(value)` задают **абсолютные размеры**, а не
+  множители; bridge принимает множители, считает `current*factor`, ставит
+  `uniformScale=false` для независимых осей и проверяет before/after.
+  Проверено масштабирование и обратное восстановление размеров.
+- `pw_mirror`: через `RightClickMenuSubMirror.qml` / `QmlMirror`
+  (`xChecked/yChecked/zChecked`, `xMirror/yMirror/zMirror`) — toggle.
+  Проверено: `xMirror()` изменил фактические x-координаты вершин
+  (−12.25 → 11.75), bounds не изменились из-за центра отражения.
+- В probe `callptr` (rawMode 3) исправлен для hex-адресов; добавлены
+  `callpick`/`callthis` (использовались для диагностики и последнего
+  успешного native-Punch в раунде 81).
+
+**Поправка к раунду 81:** успешный Punch того раунда воспроизводился не на
+каждом hollow-меше PWS. В раунде 82 после собственного `pw_hollow` на
+`asymmetric.stl` несколько точек, валидных по `pw_geometry`, дали
+`onPerforationError` (примерно через 31 с после `createShape`) и затем
+`startCrashReport`; при этом native-параметры `PerfParas` совпадали с
+успешными. Сплошная модель и готовый `asymmetric.hollow.stl` Punch
+обрабатывают успешно. Связка «PWS-Hollow → Punch» остаётся
+неподтверждённой; использовать pre-hollowed STL либо сначала проверять
+конкретную hollow-геометрию. Это ограничение PWS 4.3.0, не ABI/probe.
+*Уточнено в раунде 83: причина — infill в Hollow и слишком большой L2;
+см. рабочий рецепт выше.*
+
+## Раунд 81 — 2026-12-29
+
+*Примечание раунда 82: ограничение «одна модель» снято, а воспроизводимость
+именно на PWS-Hollow разобрана в раунде 83.*
+
+- `pw_punch` переведён на полностью параметрический native-путь без мыши,
+  UI-клика и viewport pick. Новый публичный вызов:
+  `pw_punch(point_x, point_y, point_z, normal_x=0, normal_y=0, normal_z=1,
+  d1=4, d2=2, l1=2, l2=5, keep=True, timeout_s=20)`.
+- Точка/нормаль задаются в мировых координатах PWS. D1/D2/L1/L2/Keep идут
+  через `QmlHollowPunch`/`setParas`; далее `currentPage=1`, `updateType`,
+  `enablePerforation`, `storePerfoationParas`.
+- Раньше брался указатель модели из QML-блока `PerforationParas`
+  (`+0x28→+0x20`) — это пустой экземпляр `osg_model_transform`, из-за чего
+  был `Shell is too deep`. Рабочий указатель — активный узел
+  `slice_manager::osg_model_transform` в поддереве picker-камеры; bridge
+  находит его BFS-обходом только по group-подобным классам с RTTI-проверкой.
+- В `GizmoController` записываются `+0x138` normal, `+0x144` point,
+  `+0x160` активный `osg_model_transform*`, `+0x188/+0x189=1,+0x18a=0`.
+  Preview-функция RVA `0x4dbbb0` строит `PerfParas` (`+0x208`), после чего
+  `GizmoController::perforate()` RVA `0x4ef340` запускает штатный worker.
+- Проверено на чистой `asymmetric.stl` после Hollow (без мыши и pick; см.
+  поправку раунда 82 о невоспроизводимости именно PWS-Hollow):
+  `point=(-5.469415, 5.220806, 8.0)`, `normal=(0,0,1)`,
+  D1=4/D2=2/L1=2/L2=5/Keep=true → в `HoleParas` получены
+  point z=3.0 и axis2 z=10.0. Создана `asymmetric.stl_keep1`,
+  в логе `onModelPerforated`, без `onPerforationError` и
+  `Failed to Add Hole`; progress bar скрыт.
+- Ограничение раунда 81: на плате ровно одна модель (снято в раунде 82:
+  multi-model по `model_id`).
+- В probe добавлены диагностические `callpick`, `callthis`, `callptr`.
+  Старый UI-клик/pick оставлен только для диагностики и не используется
+  `pw_punch`. Раунд 80 (UI-click `pw_punch(screen_x, screen_y, ...)`)
+  историчный и заменён этой реализацией.
+
+## Раунд 80 — 2026-12-29
+
+*Историческая запись; заменено раундом 81.*
+
+**Поправка:** `pw_punch` в этой ревизии использует legacy UI-клик по экранной
+координате. Это **не параметрический native-Punch**; он оставлен только как
+диагностический/UI-assisted путь. Засчитывать его как выполнение требования
+нельзя; цель параметрического Punch открыта заново.
+
+- Добавлен новый MCP tool `pw_punch(screen_x, screen_y, d1, d2, l1, l2, keep)`
+  в `server.py`.
+- Он требует уже выбранный radio Punch (`currentPage=1`, `currentExpandItem=1`),
+  выставляет D1/D2/L1/L2/Keep Hole, делает точный клик по координате со
+  скриншота и проверяет новую `_keep`-модель и лог.
+- Проверено: вызов с `(528,590)` → `success: true`, создана
+  `asymmetric.stl_keep2`, `onModelPerforated`, без `Failed to Add Hole`.
+- Первый тест с `(464,711)` после изменения камеры дал `success:false` —
+  координату нужно каждый раз брать с актуального скриншота.
+
+## Раунд 78 — 2026-12-29
+
+- Punch успешно выполнен на PWS: настоящий radio Punch выбран, параметры
+  D1=4/D2=2/L1=2/L2=5/Keep Hole=true, точный клик по поверхности модели.
+- Результат: создана новая модель **`asymmetric.stl_keep1`**, в логе
+  `onModelPerforated`, диалога `Failed to Add Hole` нет.
+- Подтверждённый порядок занесён в `PWS-ACTION-REQUIREMENTS.md`.
+
+## Раунд 76 — 2026-12-29
+
+- По скриншоту окна найдена реальная активация Punch: radio/checkbox слева
+  от строки Punch (не заголовок `QQuickMouseArea` и не `CusCheckBox` Keep Hole).
+- Проверено: клик по этому radio переводит `currentExpandItem 0 → 1` и
+  `qmlHollowPunch.currentPage 0 → 1`; секция Punch раскрывается сама.
+- Обновлён `PWS-ACTION-REQUIREMENTS.md`: перед кликом обязателен скриншот
+  окна; координаты проверяются по нему, а не по структуре QML.
+
+## Раунд 69 — 2026-12-29
+
+- Исправлена ошибка анализа: `GizmoController` — это **transform-gizmo**
+  (стрелки move/rotate/scale), а не контроллер Punch. Слоты
+  `bindSelectedModel/toolBtnClicked` активируют transform-gizmo на выбранных
+  моделях и не являются путём для отверстий.
+- Из-за повторного импорта в тестовой сцене оказались два `asymmetric.stl` и
+  transform-gizmo; `clear_scene` не сработал из-за активного gizmo.
+- PWS перезапущен с `Cancel` recovery и одной моделью `asymmetric.stl` (hollow),
+  PID 91968. Путь GizmoController для Punch закрыт; дальнейший поиск — только
+  `Perforation::PerforationController` / `PerforationParas` / `PerfParas`.
+
+## Раунды 55–56 — 2026-12-29
+
+- `GizmoController::perforate()` вызывает `0x44d3e0`, который возвращает
+  статический объект `Perforation::PerforationController` через глобальный
+  указатель `mainwindow.dll + 0x3b62560` (в PWS 101856 — `0x7ffe681a3780`).
+  Это **не QObject**: `meta_addr` на нём уронил PWS.
+- В памяти контроллера лежат vtable/указатели функций; явного QVector3D-поля
+  точки не найдено.
+- `GizmoController::perforate()` по-прежнему возвращает false с
+  `Shell is too deep`; точка должна приходить из скрытого native-поля
+  `PerforationParas`/`PerfParas` либо из pick-состояния PerforationController.
+
+## Раунд 53 — 2026-12-29
+
+- Найден глобальный экземпляр `GizmoController`:
+  - RVA глобального указателя `mainwindow.dll + 0x3b61898`;
+  - в PWS указатель ведёт на QObject класса `GizmoController` (VM size 0x398);
+  - подтверждён QMetaObject и слоты `enablePerforation`, `disablePerforation`,
+    `setHoverOnModel`, `claimPerforationLeftPress`, `releasePerforationLeftPress`,
+    `isPunchPageActive`, `isPunchLeftPanLocked`, `storePerfoationParas`.
+- После `currentPage=1 + updateType() + enablePerforation()`:
+  `isPunchPageActive=1`, `isHoverOnModel=1`.
+- Найден приватный `GizmoController::perforate()` по RVA `0x4ef340`
+  (сигнатура `bool __cdecl (void)`, `this` в RCX); в probe добавлен
+  `callfn_bool <fn> <this>`.
+- Вызов `enablePerforation → storePerfoationParas → perforate()` с
+  PerforationParas/AppPicker вернул `false` и диалог `Shell is too deep`.
+  Значит, контроллер берёт точку не из AppPicker; нужно найти native-поле точки
+  (вероятно, обновляется через windowClicked/нативный hover) либо вызвать
+  `onClickPerforation` в правильной точке функции.
+
+## Раунды 49–50 — 2026-12-29
+
+- Найдены реальные QML-модули PWS: `com.anycubic.renderworld`, `com.anycubic.text`.
+- Добавлен `qmlingleton <obj> <uri> <typeName> [major minor]` через
+  `qmlTypeId()` + `QQmlEngine::singletonInstance()`.
+- Для `GizmoController`/`PerforationController`/`SupportGizmoController` и
+  версий 0.0/1.0/2.0/1.1/2.1/3.0/15.0 `qmlTypeId` вернул `-1` — типы не
+  зарегистрированы как singleton под проверенными URI.
+- Проверка `QQmlExpression` отдельно: ветка `__ctor__` (только конструктор, без
+  `evaluate`) тоже уронила PWS. Значит, неверен сам вызов конструктора/ABI
+  QQmlExpression; путь отключён.
+
+## Раунд 48 — 2026-12-29
+
+- `qmleval` через `QJSEngine::evaluate` заработал: `1+1` возвращает `2`,
+  `QJSValue::toString()` читается корректно.
+- В глобальном JS engine PWS:
+  - `typeof GizmoController === "undefined"`;
+  - `typeof PerforationController === "undefined"`;
+  - `typeof quickTool === "undefined"`;
+  - `typeof $app === "undefined"`.
+  Это ожидаемо: context properties/singletons видны только в QML-context объекта,
+  а не в глобальном QJSEngine.
+- `qqmlctxprop` продолжает стабильно работать; `quickTool.setRootObjet(hw)` не
+  помог найти `GizmoController` через `getObject`.
+
+## Раунд 47 — 2026-12-29
+
+- Добавлен `qmlexpr <obj> <expr>` на `QQmlExpression(context, scopeObject, expr, file)`
+  + `evaluate()->QVariant`.
+- Даже после инициализации выходного QVariant вызов `qmlexpr` падает на `1+1`;
+  ABI/конструктор `QQmlExpression` не подтверждён, путь отключён.
+- `qmlctxprop` при этом работает стабильно (MSVC member ABI: this first),
+  подтверждены context properties `$app`, `$appPicker`, `quickTool`,
+  `renderControl`, `sceneManager`, `SoftwareContext`.
+- `QuickTool.getObject` не находит GizmoController/PerforationController по имени.
+
+## Раунд 46 — 2026-12-29
+
+- Исправлен ABI вызова `QQmlContext::contextProperty()`: для MSVC-x64
+  member-функции, возвращающей QVariant, `this` передаётся первым, скрытый
+  return-буфер — вторым. После этого `qmlctxprop` работает без падения PWS.
+- Подтверждены QML context properties:
+  - `$app` → `AppGlobal`;
+  - `$appPicker` → `AppPicker`;
+  - `quickTool` → `QuickTool`;
+  - `renderControl` → `RenderControl`;
+  - `sceneManager` → `SceneManager`;
+  - `SoftwareContext`.
+- `QuickTool` предоставляет `getObject(QString)`, `getObjectProperty(QString,QString)`,
+  `setObjectProperty(QString,QString,QVariant)`. `getObject` для
+  `gizmoController/GizmoController/PerforationController/...` вернул `0x0`.
+- `GizmoController` не является context property; добавлен `qmleval` через
+  `QJSEngine::evaluate`, но expressions `GizmoController`/`PerforationController`/
+  `quickTool` там не дали `QObject*` (нужно проверить QML context/singleton
+  доступ, а не глобальный JS engine).
+
+## Раунды 44–45 — 2026-12-29
+
+- Проверен размер QVariant через QMetaType: 32 байта.
+- Добавлен атрибут `ms_abi` для вызова `QQmlContext::contextProperty()` —
+  предположение, что MinGW-ABI не совпадает с MSVC. Это не помогло: вызов
+  с `AppGlobal` по-прежнему роняет PWS.
+- QML-context путь отключён; остаётся RTTI/vtable/статический экземпляр
+  `GizmoController`.
+
+## Раунд 43 — 2026-12-29
+
+- В `mainwindow.dll` подтверждены строки регистрации `GizmoController` и
+  `PerforationController` и нативные методы Punch:
+  `enablePerforation`, `onClickPerforation`, `disablePerforation`,
+  `claimPerforationLeftPress`, `releasePerforationLeftPress`,
+  `onModelPerforated` (см. `PWS-INTERNALS.md`).
+- `GizmoController`/`PerforationController` не экспортируются `mainwindow.dll`
+  и отсутствуют в QML-дереве.
+- Добавлена попытка получить QML context property через
+  `qmlContext()/QQmlContext::contextProperty()`. Даже для заведомо известного
+  `AppGlobal` вызов с нашим ABI уронил PWS; путь исключён до проверки ABI
+  возврата `QVariant`/QML context.
+- Итог: направление верное (нативный `GizmoController`), но доступ к нему пока
+  не найден; дальнейшие blind-вызовы контекста опасны.
+
+## Раунд 42 — 2026-12-29
+
+- Установлено по GUI-проверке пользователя: `QmlHollowPunch.currentPage = 1` только
+  переключает видимую вкладку Punch и **не активирует инструмент**.
+- В `mainwindow.dll` найдены имена нативных функций, которые вызывает GUI:
+  - `GizmoController::enablePerforation()`;
+  - `GizmoController::disablePerforation()`;
+  - `GizmoController::onClickPerforation()`;
+  - `GizmoController::onEnablePerforation`;
+  - `GizmoController::onModelPerforated`;
+  - `GizmoController::claimPerforationLeftPress`;
+  - `GizmoController::releasePerforationLeftPress`;
+  - `isPunchPageActive`, `isPunchLeftPanLocked`.
+- Эти методы не экспортируются `mainwindow.dll` (у DLL всего 13 экспортов); это
+  внутренние C++ методы, поэтому прямой вызов по `GetProcAddress` невозможен без
+  поиска экземпляра/адреса.
+- `QmlHollowPunch.currentPageChanged` через `emit0` не эмитится: notify-сигналы
+  QML не являются вызываемыми слотами в нашем bridge.
+- `QQmlConnections_QML_490.onSyncPerforation()` вручную вызывается, но progress
+  bar `Punching Model` не снимает.
+- Созданы `PWS-INTERNALS.md` (карта объектов/функций) и этот журнал.
+
+## Раунды 35–41 — 2026-12-29
+
+- Через `osg::ComputeBoundsVisitor` получены реальные мировые bounds модели:
+  `X −12.25…11.75`, `Y −7.5…7.0`, `Z 0…8`.
+  - требовался `TraversalMode = 2 (TRAVERSE_ALL_CHILDREN)`;
+  - `getBoundingBox` экспортируется как
+    `?getBoundingBox@ComputeBoundsVisitor@osg@@QEAAAEAV?$BoundingBoxImpl@VVec3f@osg@@@2@XZ`.
+- Добавлены команды probe: `osgbounds`, `osgnum`, `osgchild`, `osgtree`.
+  - `osgtree` с `className/getChild` один раз уронил PWS; от рекурсивного обхода
+    отказались в пользу `osgbounds` по корню сцены.
+- `pw_slice` подтверждён по `LayerImageService: updated slicer`.
+- `pw_save_slice` подтверждён файлом `.pp1m` (155967 байт), UVtools PASS.
+- Событийный слой: `pw_events`, `pw_launch`; `pw_status` содержит события и
+  диалоги; `pw_launch` возвращает `pws_started → scene_file_dialog →
+  open_scene_dialog`.
+- `pw_launch` исправлен: не запускает второй PWS при живом процессе и
+  недоступном probe pipe.
+
+## Раунды 30–34 — 2026-12-29
+
+- `pw_hollow` проверен (`TASK_HOLLOW_MESH`, поля Wall/Accuracy/Cell/Radius).
+- `Perforation::PerforationParas` — полный QML API:
+  `r1, r2, e1, e2, type, keep`, сигнал `parasChanged`, методы `paras/get` and
+  `getParas`; никаких координат/точки в QML-обёртке нет.
+- Проверены без успешного Punch:
+  - `AppGlobal.setPoint(pos,nor,lock)` с точками по центру и по шести внешним
+    граням с нормалями;
+  - `PhotonFrameBufferObject.onPosChanged(x,y,buttons)` с `buttons=0/1`,
+    с press-release и с удержанием нажатой кнопки;
+  - `AppPicker.faceID=0…10`, `point3D` и `pickEnable=true`;
+  - `HollowPunchingWindow.setParas/updateType/hollow`, `initHollowParas`;
+  - `QmlHollowPunch.currentPage=1`, QML-поля D1/D2/L1/L2, `Keep Hole=true`;
+  - `GlobalProgressBar.finishWork`, `doCancelProcessbar`, `clickCancel=true`.
+- Все попытки `perforateModel` дают `onPerforationError` /
+  `Shell is too deep`; progress bar остаётся, `_keep`-модель не создаётся.
+- Выяснено: прогресс-бар `Punching Model` — признак старта операции, но не
+  доказательство валидной точки. Ручной Punch пользователя в GUI завершается
+  почти мгновенно; прямой вызов из bridge — нет.
+
+## Раунды 1–29 — базовая реализация
+
+- Создан in-process probe `tools/pws-probe/pws_probe.cpp/.dll`: named pipe
+  `\\.\pipe\pws_probe_<pid>`, Qt QObject tree, QMetaObject-сигнатуры и вызовы
+  из GUI-потока.
+- Исправлена работа с `QT_NO_DATA_RELOCATION`: родительский metaobject через
+  getter, иначе падение Qt6Quick.
+- Реализованы и проверены прикладные инструменты:
+  - `pw_models`, `pw_open`, `pw_clear_scene`, `pw_select`;
+  - `pw_rotate` (после `PlaceManager.currentPage=1`, методы `QmlRotate.rotateX/Y/Z`);
+  - `pw_layout` (кнопка Layout All через `emit0`);
+  - `pw_orient`, `pw_repair`, `pw_prepare` (end-to-end 180 с);
+  - `pw_support` с пресетами Light/Medium/Heavy, `support_angle`,
+    `platform_only`;
+  - `pw_printer`, `pw_resins`, `pw_resin`, `pw_check_slice`;
+  - `pw_env`, `pw_scan`, `pw_controls`.
+- `pw_screenshot` заменён камерным QImage-снимком
+  (`PhotonFrameBufferObject.modelPrevImage`, 800×600); desktop screenshots не
+  используются.
+- Recovery-окна: `Scene File` (Restore/Cancel), `Open Scene` (Discard/OK).
+- В bridge probe добавлены:
+  - типы QVariant-аргументов (`s:`/`i:`), QVector2D/QPoint-декодирование;
+  - `emit0` для сигналов QML-кнопок; `syncrotate`, `setvec3`, `grabimage`;
+  - чтение свойств с записью `setprop_addr`, вызовы `callany0`;
+  - локале-независимый парсинг чисел (исправлено чтение `7.526024` и
+    `0.067596`).
+- Исправлена ошибка выгрузки probe: `FreeLibrary` до `quit` pipe-потока;
+  серверный `bridge.close()` не завершает поток — использовать `shutdown()`.
+
+## Известные ограничения
+
+- Desktop-клики/координаты/UIA намеренно не переносятся.
+- `pw_punch` реализован параметрически (мировая точка + нормаль), без мыши;
+  текущая версия поддерживает одну модель на плате.
+- Новый `pws-bridge-mcp` ещё не зарегистрирован в DSH-профиле: активен старый
+  `photon-workshop-mcp`. В новом `server.py` также нужно добавить stdio-запуск
+  (`mcp.run()`), чтобы его можно было подключить как MCP-сервер.
+- Нативный save идёт через диалог PWS; путь вводится в его окно, а не
+  кликами по интерфейсу (это единственное исключение для нативного Save).

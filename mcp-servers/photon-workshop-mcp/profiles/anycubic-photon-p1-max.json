@@ -1,0 +1,60 @@
+{
+  "id": "anycubic-photon-p1-max",
+  "name": "Anycubic Photon P1 Max",
+  "verified": {
+    "date": "2026-12-28",
+    "host": "Windows, Photon Workshop V4.3.0, UVtools 7.2.1",
+    "method": "read from the installed factory machine profile and from UVtoolsCmd print-machines"
+  },
+  "build": {
+    "x_mm": 285.5,
+    "y_mm": 214.0,
+    "z_mm": 300.0,
+    "source": "Photon Workshop factory machine profile, machine_type.print_xsize/print_ysize/print_zsize"
+  },
+  "lcd": {
+    "resolution_x": 11520,
+    "resolution_y": 8640,
+    "pixel_x_mm": 0.0248,
+    "pixel_y_mm": 0.0248,
+    "display_x_mm": 285.696,
+    "display_y_mm": 214.272,
+    "source": "factory machine profile res_x/res_y/xy_pixel; UVtools machine database agrees (285.696 x 214.272 mm)"
+  },
+  "geometry": {
+    "rotate_z_deg": 180.0,
+    "origin": "plate centre, z = 0 at the build plate, layers grow toward +z",
+    "note": "rotate_z is the factory image rotation written by Photon Workshop; the plate is symmetric, so it does not mirror the model"
+  },
+  "file_format": {
+    "extension": "pp1m",
+    "image_format": "pwszImg",
+    "max_file_version": 518,
+    "supported_by_uvtools": true
+  },
+  "workshop": {
+    "exe": "C:\\Program Files\\AnycubicPhotonWorkshop\\AnycubicPhotonWorkshop.exe",
+    "title_prefix": "AnycubicPhotonWorkshop",
+    "machine_profile": "C:\\Program Files\\AnycubicPhotonWorkshop\\machines\\type\\Anycubic Photon P1 Max.pwsp",
+    "user_machine_profile": "%LOCALAPPDATA%\\ANYCUBIC\\AnycubicPhotonWorkshop_V4.3.0\\machine_type\\Anycubic Photon P1 Max.pwsp",
+    "resin_library": "%LOCALAPPDATA%\\ANYCUBIC\\AnycubicPhotonWorkshop_V4.3.0\\resin_type\\anycubic_resin_names.json",
+    "window": {
+      "width": 1300,
+      "height": 1391,
+      "x": 0,
+      "y": 0,
+      "note": "layout the upstream click coordinates were measured on"
+    },
+    "ui_language": "en"
+  },
+  "uvtools": {
+    "cmd": "C:\\Program Files\\UVtools\\UVtoolsCmd.exe",
+    "core_version": "7.2.1"
+  },
+  "sources": [
+    "https://github.com/sn4k3/UVtools/releases/tag/v7.2.1",
+    "https://github.com/sn4k3/UVtools/wiki",
+    "https://wiki.anycubic.com/",
+    "https://www.anycubic.com/"
+  ]
+}

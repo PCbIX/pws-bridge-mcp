@@ -1,0 +1,79 @@
+﻿# pws-bridge-mcp
+
+A standalone Windows **MCP server** for Anycubic Photon Workshop 4.3.0. It injects a small in-process bridge DLL (`tools/pws-probe/pws_probe.dll`) into PWS and drives the application through its own internal objects and methods, returning structured JSON.
+
+Unlike UI-automation wrappers, the bridge exposes application operations directly: load/clear/select models, read OSG geometry, hollow, parametric Punch, supports, slicing, transforms, diagnostics and in-app dialogs. Punch is a native parameter call using a world-space surface point and normal — no mouse click and no desktop screenshot is needed.
+
+> **Experimental reverse-engineering project.** Not affiliated with Anycubic. Tested with Photon Workshop 4.3.0 (Qt 6.10.2, x64). Internal class layouts and RVAs are version-specific; other PWS versions are not supported by this build. Use at your own risk and only with models you trust.
+
+## What is inside
+
+| Path | Purpose |
+|---|---|
+| `mcp-servers/pws-bridge-mcp/` | The MCP server (`server.py`, `bridge.py`) and detailed docs: [README](mcp-servers/pws-bridge-mcp/README.md), [internals](mcp-servers/pws-bridge-mcp/PWS-INTERNALS.md), [action checklist](mcp-servers/pws-bridge-mcp/PWS-ACTION-REQUIREMENTS.md), [changelog](mcp-servers/pws-bridge-mcp/CHANGELOG.md) |
+| `mcp-servers/photon-workshop-mcp/` | Only the support modules needed by `pws-bridge-mcp` (`orient`, `printer_profile`, `resins`, `uvcheck`) plus the P1 Max printer profile; from the MIT-licensed upstream `CiphemonJY/anycubic-photon-workshop-mcp` |
+| `resin-shared/resin_uvtools.py` | Shared UVtools analysis helper used by `pw_check_slice` |
+| `tools/pws-probe/` | Probe source (`pws_probe.cpp`), Python controller (`probe.py`), prebuilt `pws_probe.dll` for PWS 4.3.0 x64, and build notes |
+| `tests/models/` | Small sample models (`asymmetric.stl`, `asymmetric.hollow.stl`) |
+| `run_server.cmd` | Launches the server using `.venv\Scripts\python.exe` when present |
+
+The server exposes 32 MCP tools. See the detailed [tool table](mcp-servers/pws-bridge-mcp/README.md#implemented-and-verified-against-pws).
+
+## Requirements
+
+- Windows 10/11 x64.
+- Anycubic Photon Workshop **4.3.0** installed. The default install path is `C:\Program Files\AnycubicPhotonWorkshop\AnycubicPhotonWorkshop.exe`; set the `PWS_EXE` environment variable if yours is elsewhere.
+- Python 3.12 (other 3.11+ versions are likely fine).
+- Optional: UVtoolsCmd on `PATH` (or set `UVTOOLS_CMD`) for `pw_check_slice` and `pw_slice` validation.
+- The bridge injects a DLL into the running PWS process. Security software may flag this behavior.
+
+## Install and run
+
+From the repository root:
+
+```powershell
+python -m venv .venv
+.venv\Scripts\pip install -r requirements.txt
+.venv\Scripts\python mcp-servers\pws-bridge-mcp\server.py
+```
+
+Or simply run `run_server.cmd`. The server uses **stdio** transport, so it is meant to be launched by an MCP client rather than used interactively.
+
+Example MCP client entry (adjust paths):
+
+```json
+{
+  "mcpServers": {
+    "pws-bridge-mcp": {
+      "command": "C:\\path\\to\\pws-bridge-mcp\\.venv\\Scripts\\python.exe",
+      "args": ["C:\\path\\to\\pws-bridge-mcp\\mcp-servers\\pws-bridge-mcp\\server.py"]
+    }
+  }
+}
+```
+
+The repository does not modify any MCP client or host profile.
+
+## PWS-Hollow → Punch: verified parameters
+
+Punch needs a clean two-shell hollow and a groove depth matched to the wall:
+
+```python
+pw_hollow(wall_thickness_mm=2.0, accuracy_mm=1.0, cell_size_mm=8.0,
+          structure_radius_mm=2.0, lattice_structure=2)
+pw_punch(-0.988533, 3.706999, 8.0, normal_z=1.0,
+         d1=4.0, d2=2.0, l1=2.0, l2=2.0, keep=True)
+```
+
+`lattice_structure=2` produces a clean two-shell PWS hollow (494 vertices / 980 triangles in the test); `lattice_structure=0` leaves an internal infill part (1589 vertices in the test). With infill enabled or `L2=5.0` on the 2 mm wall, PWS reports `onPerforationError` and eventually crashes; with the settings above both `keep=True` (new `*_keep1` model) and `keep=False` (original mesh changes 494→554 vertices, 980→1104 triangles) complete with `onModelPerforated` and no error. The point matters: use `pw_geometry` to choose and validate a suitable surface point.
+
+## Notes
+
+- PWS 4.3.0 must be running for most operations; `pw_launch` starts it and handles the startup recovery dialogs.
+- `pw_save_slice` uses PWS's native Save dialog for the file name; this is the only remaining UI-dialog dependency.
+- The probe can be rebuilt from source; see [tools/pws-probe/README.md](tools/pws-probe/README.md).
+- The server is Windows-only and targets the installed PWS locals; it is not a cross-platform library.
+
+## License and credits
+
+MIT. See [LICENSE](LICENSE). The support modules under `mcp-servers/photon-workshop-mcp/` and `resin-shared/` come from the MIT-licensed **CiphemonJY/anycubic-photon-workshop-mcp** project and retain that attribution.

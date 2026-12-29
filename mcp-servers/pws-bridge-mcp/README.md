@@ -1,0 +1,184 @@
+# pws-bridge-mcp
+
+Подробная карта внутренних объектов/функций PWS: [PWS-INTERNALS.md](PWS-INTERNALS.md).
+История изменений: [CHANGELOG.md](CHANGELOG.md).
+Обязательный чеклист перед каждым действием: [PWS-ACTION-REQUIREMENTS.md](PWS-ACTION-REQUIREMENTS.md).
+
+Structured replacement for the UI-automation Photon Workshop MCP. It injects
+`tools/pws-probe/pws_probe.dll` into the running PWS process, talks over the named
+pipe, and returns JSON. It does not click coordinates or take screenshots for its
+operations.
+
+The architecture mirrors the SolidCraft MCP bridge: an MCP client talks to a live
+desktop application over a control channel and invokes app-side operations.  Here
+the in-process QObject bridge is the control channel.
+
+## Implemented and verified against PWS
+
+| tool | backend |
+|---|---|
+| `pw_models` | `ModelListDataModel.getAllModelsIds()` + `getAllModels()` |
+| `pw_status` | bridge pid + model list |
+| `pw_geometry` | per-model OSG geometry: world bounds, parts, vertex/triangle counts, vertices/triangles and optional face normals; transform from `osg_model_transform+0xf0`; verified on solid and pre-hollowed STL |
+| `pw_open` | `ImportFilesDialog.importModelFiles(QVariant(QStringList))` |
+| `pw_clear_scene` | `ModelListDataModel.onSelectModelAll(true)` + `command_manager.command_delete_selected_model()` |
+| `pw_delete` | leaves the active tool via `Edit`, selects one model by id or exact name, runs `command_delete_selected_model`; verified 2→1 without changing the remaining mesh |
+| `pw_select` | `ModelListDataModel.onSelectModelOnly(id)` / `onSelectModelAll(bool)` |
+| `pw_layout` | Placing > Layout All via internal QML button signal (`TASK_LAYOUT_MESHES` verified) |
+| `pw_rotate` | Placing > RotateModelWindow.qmlRotate.rotateX/Y/Z after `PlaceManager.currentPage=1` |
+| `pw_scale` | Placing > QmlScale; accepts per-axis multipliers, converts them to QmlScale's absolute target sizes (`scaleX/Y/Z`), returns dimensions before/after; verified with inverse restore |
+| `pw_mirror` | RightClickMenuSubMirror/QmlMirror `x/y/z` toggles; verified that `xMirror` actually changes vertex coordinates |
+| `pw_orient` | `orient.py` + bridge model import |
+| `pw_prepare` | orient → load → repair → support → layout (verified end-to-end, 180 s on asymmetric.stl) |
+| `pw_hollow` | Hollow/Punch panel: sets `Wall Thickness/Accuracy/Cell Size/Structure Radius` spinboxes, optional `lattice_structure` (`HollowPunchingWindow.latticeStructure`), presses Apply/Update, verifies `TASK_HOLLOW_MESH` in the log. For `pw_punch` use `lattice_structure=2` (clean two-shell hollow, tested). |
+| `pw_punch` | parametric Punch from a world-space surface point + outward normal + D1/D2/L1/L2/Keep; optional `model_id` for multi-model plates; validates the point against the target mesh; native `GizmoController::perforate()`, no mouse. Verified on solid `asymmetric.stl` (`keep=True` and `keep=False`), on pre-hollowed `asymmetric.hollow.stl`, on two solid models (only the target changed), and on PWS-Hollow (`lattice_structure=2`, `L2=2.0`, both keep modes; see recipe below). |
+| `pw_repair` | `AppGlobal.fixModelByIds(QList<int>)` |
+| `pw_support` | `QmlSupport.genAutoSupport`; `script` applies factory `Light/Medium/Heavy` (70 fields from support_config.json), `support_angle` writes `SupportAnchors.criticalAngle.currentValue`, `platform_only` sets `autoSupportType` |
+| `pw_printer`, `pw_resins`, `pw_resin` | printer profile and factory resin data |
+| `pw_print_settings` | active factory resin preset/printer profile + live `PrintOptionsConfig` machine option flags and definitions (via JSON serialization of QVariant) |
+| `pw_env`, `pw_scan` | bridge diagnostics; structured QObject/controller inventory |
+| `pw_controls` | structured internal-controller map (no UIA coordinates/screenshots) |
+| `pw_events` | active PWS application events (log tail) plus pending modal dialogs |
+| `pw_launch` | starts PWS if needed, auto-passes startup dialogs, returns `pws_started` and dialog events |
+| `pw_screenshot` | **camera snapshot** from `PhotonFrameBufferObject.modelPrevImage`/`prevSceneImage` QImage (800x600 plate render), not desktop screenshot |
+| `pw_recovery` | controls the in-app Scene File modal after an unexpected exit (`status`/`restore`/`cancel`); `restore` also auto-passes the following Open Scene dialog with Discard |
+| `pw_open_scene` | controls the Open Scene printer-configuration dialog (`status`/`discard`/`add` + OK) |
+| `pw_check_slice` | UVtools |
+
+Verified on `tests/models/asymmetric.stl`: import returned `{id, name, address,
+class: ModelData}`, clear returned `[]`, re-open returned one model. PWS stayed alive.
+
+## Not ported by design
+
+Desktop UI automation is intentionally excluded: `pw_click`, `pw_keys` and desktop
+screenshots are not part of the new server. `pw_screenshot` is an app-camera snapshot
+(800×600), not a desktop capture.
+
+Slicing is implemented and was verified through the current workflow:
+`pw_slice` produced the PWS log line `LayerImageService: updated slicer`,
+`pw_save_slice` wrote a `.pp1m` (155 967 bytes in the recorded check), and
+`pw_check_slice` ran UVtools. `pw_save_slice` still uses PWS's native Save dialog for
+the file name; that is the only UI-dialog dependence of the slicing operation.
+
+Parameter-name decoding shows `QmlSupport.genAutoSupport(bool hasSupport)`.
+`SupportProfileManager.loadSupport(QString path, bool app)` takes a **path**: passing
+`Light`/`Heavy` as a name logs `loadSupport ... open error!` in PWS and does not change
+`active_support`. Do not use that call with a preset name. The parameter wrappers expose
+`currentValue` (e.g. `SupportAnchors.criticalAngle.currentValue` is a float), so a later
+support mapping can set the current script fields directly.
+
+Rotation mapping: `Placing > RotateModelWindow.qmlRotate` is a `QmlRotate*` with
+`x/y/z` properties, setters `setx/sety/setz`, and methods `rotateX(float)`,
+`rotateY(float)`, `rotateZ(float)`, `syncRotate(QVariant axis, QVariant deg)`,
+`rotateByFace()`, `reset()`. The window also has `PlaceWindow` state flags
+`inRotation/inGizmoOpen`. Rotation applies only when
+`PlaceManager.currentPage = 1` (the rotation page). With that active,
+`rotateX(30)` visibly changes `ModelListDataModel.size_y/size_z` (24x14.5x8 ->
+24x15.807x12.928). The handlers are incremental per call (a second rotateX(30) changes
+the size again), so `pw_rotate(x,y,z)` matches the old field-entry sequence, not an
+absolute orientation reset.
+
+Support script mapping was verified live: applying `Light` reported
+`applied_fields=70, missing_fields=[]`; `support_angle=35` read back as
+`SupportAnchors.criticalAngle.currentValue=35`; `platform_only=True` read back as
+`QmlSupport.autoSupportType=1`; auto-support then produced `supportStatus=1`.
+
+The Scene File recovery prompt was also exercised after a real PWS crash: a fresh PWS
+showed the QML ConfirmDialog with the description about an unexpected program exit;
+`pw_recovery('status')` reported both buttons and `pw_recovery('cancel')` closed it
+with PWS alive. `pw_hollow` works (TASK_HOLLOW_MESH verified).
+
+`pw_punch` is a verified parametric native operation on solid, pre-hollowed STL
+and PWS-Hollow (clean shell + matched groove depth).
+It takes a world-space surface point + outward normal + D1/D2/L1/L2/Keep (and an
+optional `model_id`), validates the point against the selected mesh, selects the
+target model, fills `GizmoController`'s native point/normal/model fields, builds
+`PerfParas` with PWS's preview function and calls `GizmoController::perforate()` in
+the GUI thread. No mouse click, viewport pick or desktop interaction is used.
+Verified results: on solid `asymmetric.stl`, `keep=True` created
+`asymmetric.stl_keep1`; `keep=False` created no new model and changed the original
+mesh (66→114 vertices, 128→224 triangles); on two solid copies, `model_id=1`
+changed only model 1 while model 0 stayed byte-identical in `pw_geometry`. On
+`asymmetric.hollow.stl`, `keep=True` created `asymmetric.hollow.stl_keep1` at
+`(-8.25,-1,8)`. In all successful runs the log contained `onModelPerforated` and
+neither `onPerforationError` nor a `Failed to Add Hole` dialog.
+
+Geometry and scene extensions:
+
+- `pw_geometry(model_id=None, include_mesh=True, include_normals=False)` reads the
+  live `osg_geometry` arrays under the selected model transform. It returns
+  world-space bounds, per-part counts, vertices/triangles and optional unit face
+  normals; for the imported `asymmetric.stl` this gave 66 vertices/128 triangles
+  and bounds matching `osgbounds`. `asymmetric.hollow.stl` gave 5,591 vertices and
+  11,174 triangles.
+- `pw_scale` multiplies the selected model dimensions by positive per-axis factors.
+  QmlScale's `scaleX/Y/Z(value)` methods take **absolute target sizes**, not
+  multipliers; the bridge converts, disables `uniformScale` for independent axes
+  and verifies the read-back dimensions.
+- `pw_mirror(axis, enabled)` uses `RightClickMenuSubMirror.qml`'s `QmlMirror`.
+  `xMirror()` toggled `xChecked` and reflected actual vertices in the test (bounds
+  stayed −12.25…11.75 because the reflection is about the model centre).
+- `pw_delete` must first leave an active Punch tool (the `Edit` button clears
+  `GizmoController+0x189`); without that, `command_delete_selected_model` is a
+  silent no-op. Verified deletion of one of two models left the other mesh intact.
+- With several models, `pw_punch`/`pw_geometry` map sorted model ids to the
+  `osg_model_transform` nodes found in scene order (verified in the two-model test).
+
+**PWS-Hollow recipe (verified):** make a clean two-shell hollow and match the
+groove depth to the wall:
+
+```python
+pw_hollow(wall_thickness_mm=2.0, accuracy_mm=1.0, cell_size_mm=8.0,
+          structure_radius_mm=2.0, lattice_structure=2)
+pw_punch(-0.988533, 3.706999, 8.0, normal_z=1.0,
+         d1=4.0, d2=2.0, l1=2.0, l2=2.0, keep=True)
+```
+
+Verified through the public tools on `asymmetric.stl`: `keep=True` created
+`asymmetric.stl_keep1`; `keep=False` left one model and changed the mesh
+(494→554 vertices, 980→1104 triangles), both with `onModelPerforated` and no
+error. `lattice_structure=2` changed the hollow from three parts (outer shell,
+inner shell + internal infill, e.g. 1,589 vertices) to a clean 494-vertex
+two-shell hollow. With infill left on or with `L2=5.0` on the 2 mm wall, PWS
+returned `onPerforationError` after about 31 s and then `startCrashReport`; those
+are wrong parameters for this Punch, not a failure of solid/pre-hollowed Punch.
+Points still have to be chosen on the target shell via `pw_geometry`; an arbitrary
+top-face point can be unsuitable.
+
+Do not pass `PerforationParas.getParas()` to `AppGlobal.perforateModel`: that is the
+raw internal parameter struct and crashes PWS. Calling `AppGlobal.perforateModel`
+with the QML wrapper while its block still points at an empty `osg_model_transform`
+gives `Shell is too deep` or a crash; the working path uses the active
+`osg_model_transform` from the scene and the native preview/perforate calls instead.
+
+Scope note: the screen-control tools (`pw_click`, `pw_keys`, `pw_screenshot`, UIA
+coordinates) as desktop/UI automation are intentionally not ported; `pw_screenshot`
+is implemented as the app-camera snapshot above. This bridge exposes application
+operations instead. Hollow/Punch internals mapped so far:
+`HollowPunchingWindow.qmlHollowPunch -> QmlHollowPunch*` with `outDiameter`,
+`insideDiameter`, `extenLengthL1`, `grooveDepthL2`, `keppHole`, and window methods
+`initHollowParas/updateType/hollow/setParas`. For a native punch the bridge finds the
+active `slice_manager::osg_model_transform` in the picker-camera subtree, writes it and
+the world point/normal into `GizmoController`, builds `PerfParas` at RVA `0x4dbbb0`
+and invokes `perforate()` at RVA `0x4ef340`. QML `PerforationParas` remains the
+parameter wrapper (R1/R2/E1/E2/type/keep); its `getParas()` is not passed to PWS.
+
+The legacy mouse/screen escape hatches are deliberately **not** ported. The new
+server must not move the cursor, click coordinates or take desktop screenshots for
+its operations. The old `photon-workshop-mcp` remains a separate legacy server.
+
+## Running as an MCP server
+
+The project is a standalone stdio MCP bundle. From the repository root:
+
+```powershell
+python -m venv .venv
+.venv\Scripts\pip install -r requirements.txt
+.venv\Scripts\python mcp-servers\pws-bridge-mcp\server.py
+```
+
+`run_server.cmd` does the same using `.venv` when present. Configure the MCP
+client to launch that command and script path over stdio; the repository does
+not modify any client or DSH profile. `tools/pws-probe/pws_probe.dll` is
+included for PWS 4.3.0 x64; set `PWS_EXE` if Photon Workshop is installed
+elsewhere.
