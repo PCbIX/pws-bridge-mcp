@@ -1,4 +1,4 @@
-﻿# pws-bridge-mcp
+# pws-bridge-mcp
 
 A standalone Windows **MCP server** for Anycubic Photon Workshop 4.3.0. It injects a small in-process bridge DLL (`tools/pws-probe/pws_probe.dll`) into PWS and drives the application through its own internal objects and methods, returning structured JSON.
 
@@ -17,7 +17,27 @@ Unlike UI-automation wrappers, the bridge exposes application operations directl
 | `tests/models/` | Small sample models (`asymmetric.stl`, `asymmetric.hollow.stl`) |
 | `run_server.cmd` | Launches the server using `.venv\Scripts\python.exe` when present |
 
-The server exposes 32 MCP tools. See the detailed [tool table](mcp-servers/pws-bridge-mcp/README.md#implemented-and-verified-against-pws).
+## Built-in functionality (32 MCP tools)
+
+| Area | MCP tools | Functionality |
+|---|---|---|
+| Scene and models | `pw_models`, `pw_status`, `pw_open`, `pw_clear_scene`, `pw_delete`, `pw_select` | List models and selection state; import STL/OBJ and other PWS-supported files; clear the plate; delete one model by id or exact name; select one model or all. |
+| Geometry inspection | `pw_geometry` | Read the live OSG mesh in world coordinates: bounds, parts, vertex/triangle counts, vertices, triangles and optional face normals. Used to choose and validate Punch points. |
+| Transforms and orientation | `pw_layout`, `pw_rotate`, `pw_orient`, `pw_scale`, `pw_mirror` | Layout models on the plate; incremental X/Y/Z rotation; scale via per-axis multipliers; mirror on X/Y/Z with vertex-level verification; compute and bake a resin-print orientation into an `_oriented.stl`. |
+| Mesh repair and preparation | `pw_repair`, `pw_support`, `pw_prepare` | Repair models flagged by PWS; automatic supports with Light/Medium/Heavy factory scripts, critical angle and platform-only mode; end-to-end orient → import → repair → support → layout pipeline. |
+| Hollow and Punch | `pw_hollow`, `pw_punch` | PWS Hollow with wall thickness, accuracy, cell size, structure radius and `lattice_structure`; parametric native Punch from a world-space point and outward normal, with D1/D2/L1/L2, Keep Hole, optional `model_id` for multi-model plates, validation against the target mesh and no mouse input. |
+| Printer and resin settings | `pw_printer`, `pw_resins`, `pw_resin`, `pw_print_settings` | Active printer profile and read-only cross-check against the installed PWS machine profile; factory resin preset summaries and full details; live print-option flags and definitions. |
+| Slicing and camera | `pw_slice`, `pw_save_slice`, `pw_check_slice`, `pw_screenshot` | Start slicing in PWS; save the sliced file (PWS Save dialog for the filename); independent UVtools check for suction cups, traps, islands and empty layers; app-camera snapshots (not desktop screenshots). |
+| Application lifecycle and diagnostics | `pw_launch`, `pw_events`, `pw_recovery`, `pw_open_scene`, `pw_env`, `pw_scan`, `pw_controls` | Launch PWS and pass startup dialogs; read event/log tail and pending modals; control Scene File recovery and Open Scene dialogs; report bridge environment, loaded objects and internal controller inventory. |
+
+All listed tools are implemented in `mcp-servers/pws-bridge-mcp/server.py`.
+`pw_punch` is verified on solid, pre-hollowed and clean PWS-Hollow meshes;
+the verified PWS-Hollow recipe is below. `pw_save_slice` still uses PWS's
+native Save dialog for the filename; `pw_screenshot` returns the app-camera
+image, not a desktop capture.
+
+Not ported by design: UI desktop automation tools such as `pw_click`, `pw_keys`
+and desktop screenshots. The server does not move the real mouse cursor.
 
 ## Requirements
 
