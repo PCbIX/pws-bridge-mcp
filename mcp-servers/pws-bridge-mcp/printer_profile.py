@@ -1,4 +1,4 @@
-"""Printer profiles for photon-workshop-mcp.
+"""Printer profiles for pws-bridge-mcp.
 
 Upstream hard-coded the build volume of the Photon Mono M5s in `orient.BUILD`, so every
 orientation decision and the plate-fit check used the wrong machine on a Photon P1 Max.

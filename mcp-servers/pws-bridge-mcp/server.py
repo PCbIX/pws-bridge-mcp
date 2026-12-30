@@ -1,7 +1,7 @@
 """Photon Workshop MCP over the in-process parameter bridge.
 
-This server is the structured replacement for the UI-automation server in
-../photon-workshop-mcp.  Scene operations go through the injected bridge and
+This server is the structured replacement for the older UI-automation
+Photon Workshop server. Scene operations go through the injected bridge and
 return JSON data (models, ids, names, parameters), not screenshots or clicks.
 """
 from __future__ import annotations
@@ -18,11 +18,8 @@ from mcp.server.fastmcp import FastMCP
 
 HERE = Path(__file__).resolve().parent
 WORKSPACE = HERE.parents[1]
-LEGACY = WORKSPACE / "mcp-servers" / "photon-workshop-mcp"
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
-if str(LEGACY) not in sys.path:
-    sys.path.insert(0, str(LEGACY))
 
 import orient  # noqa: E402
 import printer_profile  # noqa: E402

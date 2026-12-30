@@ -1,8 +1,8 @@
 # pws-bridge-mcp
 
-Подробная карта внутренних объектов/функций PWS: [PWS-INTERNALS.md](PWS-INTERNALS.md).
-История изменений: [CHANGELOG.md](CHANGELOG.md).
-Обязательный чеклист перед каждым действием: [PWS-ACTION-REQUIREMENTS.md](PWS-ACTION-REQUIREMENTS.md).
+Detailed map of PWS internal objects and functions: [PWS-INTERNALS.md](PWS-INTERNALS.md).
+Change history: [CHANGELOG.md](CHANGELOG.md).
+Required checklist before every action: [PWS-ACTION-REQUIREMENTS.md](PWS-ACTION-REQUIREMENTS.md).
 
 Structured replacement for the UI-automation Photon Workshop MCP. It injects
 `tools/pws-probe/pws_probe.dll` into the running PWS process, talks over the named
@@ -166,9 +166,11 @@ the world point/normal into `GizmoController`, builds `PerfParas` at RVA `0x4dbb
 and invokes `perforate()` at RVA `0x4ef340`. QML `PerforationParas` remains the
 parameter wrapper (R1/R2/E1/E2/type/keep); its `getParas()` is not passed to PWS.
 
-The legacy mouse/screen escape hatches are deliberately **not** ported. The new
-server must not move the cursor, click coordinates or take desktop screenshots for
-its operations. The old `photon-workshop-mcp` remains a separate legacy server.
+The legacy mouse/screen escape hatches are deliberately **not** ported. The
+server must not move the cursor, click coordinates or take desktop screenshots
+for its operations. The old `photon-workshop-mcp` server is not part of this
+standalone repository; the support modules it provided were folded into this
+bundle while retaining their MIT attribution.
 
 ## Running as an MCP server
 

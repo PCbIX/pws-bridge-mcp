@@ -2,6 +2,17 @@
 
 Все даты по локальному времени Windows (Europe/Moscow), 2026-12-28/29.
 
+## Раунд 86 — 2026-12-30 (чистка standalone-репозитория)
+
+- Поддержанные модули `orient.py`, `printer_profile.py`, `resins.py`,
+  `uvcheck.py` и `profiles/` перенесены из старого каталога
+  `mcp-servers/photon-workshop-mcp/` внутрь `mcp-servers/pws-bridge-mcp/`.
+  `server.py` импортирует их из собственного каталога; старый MCP-каталог
+  удалён из публикуемого репозитория.
+- Публичные README (`README.md`, `mcp-servers/pws-bridge-mcp/README.md`,
+  `tools/pws-probe/README.md`) переведены на английский.
+- Обновлены таблица состава репозитория и атрибуция MIT в корневом README.
+
 ## Раунд 85 — 2026-12-30 (BCC по умолчанию)
 
 - Уточнён нативный enum `HollowPunchingWindow.latticeStructure`:

@@ -10,8 +10,7 @@ Unlike UI-automation wrappers, the bridge exposes application operations directl
 
 | Path | Purpose |
 |---|---|
-| `mcp-servers/pws-bridge-mcp/` | The MCP server (`server.py`, `bridge.py`) and detailed docs: [README](mcp-servers/pws-bridge-mcp/README.md), [internals](mcp-servers/pws-bridge-mcp/PWS-INTERNALS.md), [action checklist](mcp-servers/pws-bridge-mcp/PWS-ACTION-REQUIREMENTS.md), [changelog](mcp-servers/pws-bridge-mcp/CHANGELOG.md) |
-| `mcp-servers/photon-workshop-mcp/` | Only the support modules needed by `pws-bridge-mcp` (`orient`, `printer_profile`, `resins`, `uvcheck`) plus the P1 Max printer profile; from the MIT-licensed upstream `CiphemonJY/anycubic-photon-workshop-mcp` |
+| `mcp-servers/pws-bridge-mcp/` | The MCP server (`server.py`, `bridge.py`), its support modules (`orient.py`, `printer_profile.py`, `resins.py`, `uvcheck.py`, `profiles/`), and detailed docs: [README](mcp-servers/pws-bridge-mcp/README.md), [internals](mcp-servers/pws-bridge-mcp/PWS-INTERNALS.md), [action checklist](mcp-servers/pws-bridge-mcp/PWS-ACTION-REQUIREMENTS.md), [changelog](mcp-servers/pws-bridge-mcp/CHANGELOG.md) |
 | `resin-shared/resin_uvtools.py` | Shared UVtools analysis helper used by `pw_check_slice` |
 | `tools/pws-probe/` | Probe source (`pws_probe.cpp`), Python controller (`probe.py`), prebuilt `pws_probe.dll` for PWS 4.3.0 x64, and build notes |
 | `tests/models/` | Small sample models (`asymmetric.stl`, `asymmetric.hollow.stl`) |
@@ -103,4 +102,4 @@ Native `lattice_structure=0` is BCC and creates the internal lattice; `2` disabl
 
 ## License and credits
 
-MIT. See [LICENSE](LICENSE). The support modules under `mcp-servers/photon-workshop-mcp/` and `resin-shared/` come from the MIT-licensed **CiphemonJY/anycubic-photon-workshop-mcp** project and retain that attribution.
+MIT. See [LICENSE](LICENSE). Some support modules inside `mcp-servers/pws-bridge-mcp/` and `resin-shared/` derive from the MIT-licensed **CiphemonJY/anycubic-photon-workshop-mcp** project and retain that attribution.

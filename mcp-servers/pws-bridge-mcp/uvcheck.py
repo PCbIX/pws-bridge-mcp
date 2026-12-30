@@ -1,8 +1,8 @@
 """Post-slice check with UVtools - thin shim over the shared implementation.
 
-The analysis lives in one place (`resin-shared/resin_uvtools.py`) so the Photon Workshop MCP and
-the DragonFruit MCP report the same numbers for the same file. This module keeps the historical
-name and API that `server.py` imports.
+The analysis lives in one place (`resin-shared/resin_uvtools.py`) so Photon
+Workshop MCP servers and the DragonFruit MCP report the same numbers for the
+same file. This module keeps the API that `server.py` imports.
 
 Set `RESIN_SHARED_DIR` to point at the shared directory; otherwise the sibling layout of this
 workspace is used.
