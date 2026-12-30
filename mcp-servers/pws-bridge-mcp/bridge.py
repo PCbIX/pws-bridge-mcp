@@ -177,6 +177,9 @@ class PWSBridge:
         before = len(self.model_list())
         self.request("importvar " + path)
         self._wait_for(lambda: len(self.model_list()) > before, timeout, "model import: " + os.path.basename(path))
+        # PWS reports the model before its geometry/camera pass has settled.
+        # Two seconds here avoids Punch hitting an evaluating model.
+        time.sleep(2.0)
         return self.model_list()
 
     def _wait_models_ready(self, expected_count: int, timeout: float = 60.0) -> list[int]:

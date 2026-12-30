@@ -120,6 +120,10 @@ def _ensure_pws():
         elif time.time() - quiet_since >= 2.0:
             break
         time.sleep(0.3)
+    if started:
+        # Let the freshly created QML window/viewport finish initialising
+        # before the caller immediately imports a model into it.
+        time.sleep(4.0)
     return b, started, events
 
 

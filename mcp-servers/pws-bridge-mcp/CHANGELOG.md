@@ -2,6 +2,19 @@
 
 Все даты по локальному времени Windows (Europe/Moscow), 2026-12-28/29.
 
+## Раунд 99 — 2026-12-30 (причина падений Punch: модель ещё Evaluating)
+
+- PWS после импорта сразу показывает модель в списке, но ещё находится в
+  `Evaluating model...`; picker camera/geometry не готовы. Ранний Punch
+  падал (`picker camera pointer unavailable`) или ронял PWS.
+- `load_file` теперь ждёт 2 с после появления модели; `_ensure_pws` после
+  свежего запуска PWS ждёт 4 с инициализации окна/viewport.
+- `pw_punch` выбирает модель по id до чтения picker camera и до 10 с
+  повторяет `_choose_model` при временной недоступности камеры.
+- Проверено через MCP без ручных задержек: pw_launch → clear → open
+  asymmetric.stl → pw_punch (`l2=1.0`, `keep=true`) →
+  `success:true`, new_models `[asymmetric.stl_keep1]`, PWS жив, 2 модели.
+
 ## Раунд 98 — 2026-12-30 (закрытие оставшихся замечаний ревью)
 
 - `pw_hollow`: progress bar больше не считается доказательством завершения;
