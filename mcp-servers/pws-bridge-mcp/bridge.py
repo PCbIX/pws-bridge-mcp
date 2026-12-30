@@ -1207,9 +1207,10 @@ class PWSBridge:
                     progress_seen = True
                 elif progress_seen:
                     break
-            if not progress_seen and time.time() > grace_until:
+            if (not progress_seen and time.time() > grace_until and
+                    (selected_id is None or before_geom is None)):
                 break
-            time.sleep(0.4)
+            time.sleep(1.0)
         if progress_seen and evidence is None:
             evidence = "progress_bar_completed"
             completed = True
@@ -2002,19 +2003,31 @@ class PWSBridge:
         perforate_result = self.request(
             "callthis %d %d" % (base + 0x4ef340, gz))
 
-        deadline = time.time() + max(1.0, float(timeout_s))
         lines: list[str] = []
-        while time.time() < deadline:
-            tail = self._log_tail(log, offset) if log else ""
-            lines = [line for line in tail.splitlines()
-                     if "onModelPerforated" in line or
-                     "onPerforationError" in line]
-            after = self.model_list()
-            if lines or len(after) != len(before):
-                break
-            time.sleep(0.3)
+        # Do not hammer PWS with model-list GUI calls while its native
+        # perforation worker is replacing the mesh; that can race the scene.
+        # Give the worker time, then check at most once per second (keep=True
+        # needs to see the new *_keepN model).
+        time.sleep(1.5)
+        if keep:
+            deadline = time.time() + min(max(1.0, float(timeout_s)), 15.0)
+            next_check = 0.0
+            while time.time() < deadline:
+                tail = self._log_tail(log, offset) if log else ""
+                lines = [line for line in tail.splitlines()
+                         if "onModelPerforated" in line or
+                         "onPerforationError" in line]
+                if lines:
+                    break
+                if time.time() >= next_check:
+                    if len(self.model_list()) != len(before):
+                        break
+                    next_check = time.time() + 1.0
+                time.sleep(0.2)
+        else:
+            time.sleep(1.0)
         # Let both completion and error callbacks flush before judging.
-        time.sleep(0.7)
+        time.sleep(0.5)
         tail = self._log_tail(log, offset) if log else ""
         lines = [line for line in tail.splitlines()
                  if "onModelPerforated" in line or
@@ -2031,13 +2044,10 @@ class PWSBridge:
         after = self.model_list()
         new_models = [m for m in after if m.get("id") not in before_ids]
 
-        progress: dict[str, Any] = {"present": True, "visible": True}
-        progress_deadline = time.time() + 6.0
-        while time.time() < progress_deadline:
+        try:
             progress = self._progress_state()
-            if not progress.get("present") or not progress.get("visible"):
-                break
-            time.sleep(0.3)
+        except BridgeError:
+            progress = {"present": False, "visible": False}
 
         native_ok = bool(perforate_result.get("ok") and perforate_result.get("result"))
         # PWS may not flush application_Log.log in a fresh process; model

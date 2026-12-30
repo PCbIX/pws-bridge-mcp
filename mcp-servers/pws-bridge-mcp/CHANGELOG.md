@@ -9,11 +9,17 @@
   vertex/triangle counts изменятся и стабилизируются (или появится
   TASK_HOLLOW_MESH). Возвращает `completion_verified=true` и
   `log_evidence="geometry_changed"`; таймаут 180 с.
+- Проверено через MCP на Cover: `completion_verified=true`,
+  `log_evidence="geometry_changed"`, поля BCC/Filter 0/Max Cavity 50
+  прочитаны, геометрия 80 062 вершины / 158 884 треугольника.
 - `_left_panel_manager` делает один запрос дерева вместо двух.
 - `pw_punch`: `success` больше не зависит от отсутствующей строки лога —
   учитываются `perforate_result.ok/result`, новые модели (`keep=True`) и
   отсутствие error/dialog. На тестовой asymmetric.stl `keep=True` создал
   `asymmetric.stl_keep1`, но старый log-критерий давал success=false.
+- `pw_punch` больше не опрашивает `model_list` каждые 0.3 с во время
+  native perforation (только after 1.5 s, затем не чаще раза в секунду при
+  keep=True); прогресс читается один раз после завершения.
 - В `pw_env` добавлены `mainwindow_module`, `gizmo_controller`,
   `punch_preview_rva_readable` для диагностики.
 
