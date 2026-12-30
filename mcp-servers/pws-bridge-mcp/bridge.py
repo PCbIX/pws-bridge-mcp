@@ -179,6 +179,26 @@ class PWSBridge:
         self._wait_for(lambda: len(self.model_list()) > before, timeout, "model import: " + os.path.basename(path))
         return self.model_list()
 
+    def _wait_models_ready(self, expected_count: int, timeout: float = 60.0) -> list[int]:
+        """Wait until the picker camera and model transforms are ready."""
+        deadline = time.time() + timeout
+        last_error = "not ready"
+        while time.time() < deadline:
+            if len(self.model_list()) >= expected_count:
+                try:
+                    transforms = self._model_transforms()
+                except BridgeError as exc:
+                    last_error = str(exc)
+                else:
+                    if len(transforms) >= expected_count:
+                        return transforms
+                    last_error = "transforms=%d expected=%d" % (
+                        len(transforms), expected_count)
+            time.sleep(0.5)
+        raise BridgeError(
+            "models did not finish evaluating within %.0f s (%s)" %
+            (timeout, last_error))
+
     @_serialized
     def open_files(self, paths: list[str], clear_scene: bool = False,
                    timeout: float = 60.0) -> list[dict[str, Any]]:
@@ -1918,7 +1938,20 @@ class PWSBridge:
         # Close any popup that is actually visible before starting anew.
         self._dismiss_failed_hole_dialog()
 
-        model, model_transform = self._choose_model(model_id)
+        if model_id is not None:
+            # Selecting first also lets PWS initialise the picker camera for a
+            # freshly imported model before we resolve its osg transform.
+            self.select(str(model_id))
+            time.sleep(0.3)
+        camera_deadline = time.time() + 10.0
+        while True:
+            try:
+                model, model_transform = self._choose_model(model_id)
+                break
+            except BridgeError:
+                if time.time() >= camera_deadline:
+                    raise
+                time.sleep(0.5)
         surface = self._validate_surface_point(
             point, normal, int(model["id"]), min_thickness_mm=float(l2))
         self.select(str(model["id"]))
