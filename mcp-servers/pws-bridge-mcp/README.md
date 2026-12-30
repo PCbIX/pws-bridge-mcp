@@ -49,6 +49,12 @@ the in-process QObject bridge is the control channel.
 Verified on `tests/models/asymmetric.stl`: import returned `{id, name, address,
 class: ModelData}`, clear returned `[]`, re-open returned one model. PWS stayed alive.
 
+The probe exposes one named pipe. DSH can start several stdio MCP children
+(one per session/preset), so `bridge.request()` serializes probe access through
+a Windows named mutex (`Local\pws_bridge_probe_request_v1`) and closes the pipe
+handle immediately after every request. Concurrent MCP sessions can therefore
+share one running PWS instance without one session holding the pipe forever.
+
 ## Not ported by design
 
 Desktop UI automation is intentionally excluded: `pw_click`, `pw_keys` and desktop

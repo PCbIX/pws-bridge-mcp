@@ -29,8 +29,50 @@ class BridgeError(RuntimeError):
     pass
 
 
+class _BridgeRequestMutex:
+    """Cross-process mutex around the single PWS probe pipe.
+
+    DSH starts one stdio MCP child per session/preset, but the injected probe
+    exposes one pipe instance. Without this mutex one MCP child can hold the
+    pipe and every other child reports "probe pipe not available".
+    """
+
+    _handle = None
+    _k32 = None
+
+    @classmethod
+    def _get(cls):
+        if cls._handle:
+            return cls._handle
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateMutexW.argtypes = [wt.LPVOID, wt.BOOL, wt.LPCWSTR]
+        k32.CreateMutexW.restype = wt.HANDLE
+        k32.WaitForSingleObject.argtypes = [wt.HANDLE, wt.DWORD]
+        k32.WaitForSingleObject.restype = wt.DWORD
+        k32.ReleaseMutex.argtypes = [wt.HANDLE]
+        k32.ReleaseMutex.restype = wt.BOOL
+        h = k32.CreateMutexW(None, False, "Local\\pws_bridge_probe_request_v1")
+        if not h:
+            raise ctypes.WinError(ctypes.get_last_error())
+        cls._handle = h
+        cls._k32 = k32
+        return h
+
+    def __enter__(self):
+        h = self._get()
+        rc = self._k32.WaitForSingleObject(h, 30000)
+        if rc not in (0, 0x80):  # WAIT_OBJECT_0, WAIT_ABANDONED
+            raise BridgeError("timed out waiting for PWS bridge mutex")
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if self._handle:
+            self._k32.ReleaseMutex(self._handle)
+        return False
+
+
 class PWSBridge:
-    """Persistent connection to the injected PWS probe."""
+    """One-request-at-a-time connection to the injected PWS probe."""
 
     def __init__(self, dll: str | os.PathLike[str] | None = None):
         self.dll = str(dll or probe.DLL)
@@ -56,13 +98,17 @@ class PWSBridge:
         self.pid = None
 
     def _connect(self) -> probe.Pipe:
-        pid = probe.find_pid()
-        if self.pid == pid and self.pipe is not None:
+        if self.pipe is not None:
             return self.pipe
+        pid = probe.find_pid()
         if self.pid != pid:
-            self.close()
-        probe.inject(pid, self.dll)
-        self.pipe = probe.Pipe(pid)
+            probe.inject(pid, self.dll)
+        try:
+            self.pipe = probe.Pipe(pid, timeout=3.0)
+        except Exception:
+            # The DLL may have been unloaded while PWS kept the same pid.
+            probe.inject(pid, self.dll)
+            self.pipe = probe.Pipe(pid, timeout=3.0)
         self.pid = pid
         return self.pipe
 
@@ -70,8 +116,14 @@ class PWSBridge:
         attempts = 5 if retry else 1
         for attempt in range(attempts):
             try:
-                pipe = self._connect()
-                result = pipe.request(command)
+                # Serialize across MCP children and release the single pipe
+                # connection immediately after each request.
+                with _BridgeRequestMutex():
+                    pipe = self._connect()
+                    try:
+                        result = pipe.request(command)
+                    finally:
+                        self.close()
                 if not result.get("ok", False):
                     raise BridgeError(result.get("error", "bridge command failed"))
                 return result
