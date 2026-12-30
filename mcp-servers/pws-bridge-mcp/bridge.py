@@ -801,13 +801,16 @@ class PWSBridge:
                accuracy_mm: float | None = None,
                cell_size_mm: float | None = 10.0,
                structure_radius_mm: float | None = 1.0,
-               lattice_structure: int | None = 0) -> dict[str, Any]:
+               lattice_structure: int | None = 0,
+               filter_type: int | None = 0,
+               max_cavity_number: int | None = 50) -> dict[str, Any]:
         """Set Hollow panel spinboxes and press its internal Apply/Update button.
         PWS quantizes the spinboxes to its step; the read-back values are returned.
         lattice_structure is PWS's native HollowPunchingWindow.latticeStructure
         value: 0 = BCC (default), 1 = FCC, 2 = None (clean two-shell hollow).
         The defaults here are BCC with CS=10.0 mm and SR=1.0 mm. Pass None to
-        leave a particular control at its current value."""
+        leave a particular control at its current value. filter_type defaults
+        to 0 (Number), and max_cavity_number defaults to 50; both are read back."""
         root = self.find_node("HollowPunchingWindow_")
         if not root:
             self._switch_left_panel("hollow")
@@ -824,6 +827,33 @@ class PWSBridge:
             time.sleep(0.2)
             lattice_after = self.property(
                 root["address"], "latticeStructure").get("value")
+        filter_before = filter_after = None
+        if filter_type is not None:
+            for prop in ("hollow_filterType", "filterType"):
+                try:
+                    filter_before = self.property(
+                        root["address"], prop).get("value")
+                    self.set_property(root["address"], prop, int(filter_type))
+                    time.sleep(0.1)
+                    filter_after = self.property(
+                        root["address"], prop).get("value")
+                    break
+                except BridgeError:
+                    filter_before = filter_after = None
+        max_cavity_before = max_cavity_after = None
+        if max_cavity_number is not None:
+            for prop in ("hollow_maxCavityNum", "maxCavityNum"):
+                try:
+                    max_cavity_before = self.property(
+                        root["address"], prop).get("value")
+                    self.set_property(
+                        root["address"], prop, int(max_cavity_number))
+                    time.sleep(0.1)
+                    max_cavity_after = self.property(
+                        root["address"], prop).get("value")
+                    break
+                except BridgeError:
+                    max_cavity_before = max_cavity_after = None
         nodes = self.request("tree").get("nodes", [])
         by_id = {n["id"]: n for n in nodes}
 
@@ -842,10 +872,11 @@ class PWSBridge:
                 return ""
 
         labels = ("Wall Thickness(mm)", "Accuracy(mm)", "Cell Size(mm)",
-                  "Structure Radius(mm)")
+                  "Structure Radius(mm)", "Max Cavity Number")
         wanted = {"Wall Thickness(mm)": wall_thickness_mm,
                   "Accuracy(mm)": accuracy_mm, "Cell Size(mm)": cell_size_mm,
-                  "Structure Radius(mm)": structure_radius_mm}
+                  "Structure Radius(mm)": structure_radius_mm,
+                  "Max Cavity Number": max_cavity_number}
         grids = {}
         for n in nodes:
             if under(n) and n.get("class", "").startswith("CusToolTipArea_"):
@@ -931,6 +962,10 @@ class PWSBridge:
                "set_results": attempts, "clicked": clicked,
                "lattice_structure_before": lattice_before,
                "lattice_structure_after": lattice_after,
+               "hollow_filterType_before": filter_before,
+               "hollow_filterType_after": filter_after,
+               "hollow_maxCavityNum_before": max_cavity_before,
+               "hollow_maxCavityNum_after": max_cavity_after,
                 "log_evidence": evidence,
                 "progress": progress,
                 "completion_verified": evidence is not None}

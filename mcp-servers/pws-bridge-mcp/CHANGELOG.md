@@ -2,6 +2,17 @@
 
 Все даты по локальному времени Windows (Europe/Moscow), 2026-12-28/29.
 
+## Раунд 92 — 2026-12-30 (Filter Type и Max Cavity Number)
+
+- В `pw_hollow`/`bridge.hollow` добавлены параметры `filter_type` (по
+  умолчанию 0 = Number) и `max_cavity_number` (по умолчанию 50).
+- Значения выставляются через QML-свойства `hollow_filterType` /
+  `hollow_maxCavityNum` и дублируются через спинбокс `Max Cavity Number`;
+  результат содержит read-back `fields_after` и
+  `hollow_filterType_before/after`, `hollow_maxCavityNum_before/after`.
+- Схема MCP проверена: defaults `wall=None, accuracy=None, CS=10.0,
+  SR=1.0, lattice_structure=0, filter_type=0, max_cavity_number=50`.
+
 ## Раунд 91 — 2026-12-30 (защита Punch от падения PWS)
 
 - Инцидент: после первого Punch по hollow-Cover второй Punch в

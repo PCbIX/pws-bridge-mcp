@@ -467,7 +467,8 @@ def pw_prepare(paths: list[str], protect: dict = None, overhang_deg: float = 30.
 @mcp.tool()
 def pw_hollow(wall_thickness_mm: float = None, accuracy_mm: float = None,
               cell_size_mm: float = 10.0, structure_radius_mm: float = 1.0,
-              lattice_structure: int = 0) -> str:
+              lattice_structure: int = 0, filter_type: int = 0,
+              max_cavity_number: int = 50) -> str:
     """Hollow the selected PWS model through the in-app Hollow/Punch panel.
     Sets the requested spinbox values, presses Apply/Update and reports read-back values
     plus the TASK_HOLLOW_MESH log evidence.
@@ -475,12 +476,15 @@ def pw_hollow(wall_thickness_mm: float = None, accuracy_mm: float = None,
     Defaults are BCC infill (lattice_structure=0), cell size CS=10.0 mm and
     structure radius SR=1.0 mm. lattice_structure accepts the native PWS enum:
     0=BCC, 1=FCC, 2=None (clean two-shell hollow); pass None to leave it unchanged.
+    filter_type defaults to 0 (Number) and max_cavity_number to 50; both are set
+    and read back. filter_type: 0=Number, 1=Volume, 2=None.
     BCC hollows can be perforated with `pw_punch` when the point/normal lie on the
     real wall and groove depth L2 does not exceed the wall thickness (verified on
     a 1.5 mm wall with L2=1.5)."""
     return _json(bridge().hollow(wall_thickness_mm, accuracy_mm,
                                  cell_size_mm, structure_radius_mm,
-                                 lattice_structure))
+                                 lattice_structure, filter_type,
+                                 max_cavity_number))
 
 
 @mcp.tool()
