@@ -912,7 +912,10 @@ class PWSBridge:
         before_log = log.stat().st_size if log else 0
         clicked = self.request("emit0 %d clicked" % int(btn["id"]))
         evidence = None
-        deadline = time.time() + 30.0
+        # The new PWS process may not flush application_Log.log. Do not hold
+        # the MCP call for 30 s waiting for a log line that may never arrive;
+        # poll briefly, then return and let the caller verify geometry.
+        deadline = time.time() + 4.0
         while time.time() < deadline:
             tail = self._log_tail(log, before_log) if log else ""
             hits = [l for l in tail.splitlines() if "TASK_HOLLOW_MESH" in l]
@@ -920,12 +923,27 @@ class PWSBridge:
                 evidence = hits[-1]
                 break
             time.sleep(0.5)
-        return {"fields_before": before, "fields_after": after,
-                "set_results": attempts, "clicked": clicked,
-                "lattice_structure_before": lattice_before,
-                "lattice_structure_after": lattice_after,
+        try:
+            progress = self._progress_state()
+        except BridgeError:
+            progress = {"present": False, "visible": False}
+        out = {"fields_before": before, "fields_after": after,
+               "set_results": attempts, "clicked": clicked,
+               "lattice_structure_before": lattice_before,
+               "lattice_structure_after": lattice_after,
                 "log_evidence": evidence,
-                "models": self.models_with_properties()}
+                "progress": progress,
+                "completion_verified": evidence is not None}
+        try:
+            out["models"] = self.models_with_properties()
+        except BridgeError as exc:
+            out["models_error"] = str(exc)
+        if int(lattice_structure) == 2 if lattice_structure is not None else False:
+            out["warning"] = (
+                "Infill disabled: lattice_structure=2 means None (clean two-shell "
+                "hollow). The default is lattice_structure=0 (BCC), CS=10.0 mm, "
+                "SR=1.0 mm. Omit lattice_structure or pass 0 for BCC.")
+        return out
 
     def _mainwindow_base(self) -> int:
         for mod in self.request("modules").get("modules", []):

@@ -61,6 +61,10 @@ first tries the QML singleton property, then falls back to the native QML button
 signal. The left-toolbar label lookup is restricted to `CusHollowBtn` subtrees,
 so the fallback scans a few labels instead of all ~650.
 
+`pw_hollow` defaults are **BCC (`lattice_structure=0`), CS=10.0 mm, SR=1.0 mm**.
+Passing `lattice_structure=2` explicitly selects PWS's None/empty-shell mode and
+disables the lattice. The result carries a warning in that case.
+
 ## Not ported by design
 
 Desktop UI automation is intentionally excluded: `pw_click`, `pw_keys` and desktop
