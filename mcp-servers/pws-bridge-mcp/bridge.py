@@ -478,11 +478,21 @@ class PWSBridge:
         return None
 
     def _left_panel_manager(self) -> dict[str, Any]:
-        """Return PWS's LeftPanelManager QML controller."""
+        """Return PWS's LeftPanelManager QML controller.
+
+        It is not always a child in the QObject tree: in PWS 4.3.0 it is the
+        `leftPanelManager` property of the QML singleton `QmlViewManager`.
+        """
         lp = self.find_node("LeftPanelManager")
-        if not lp:
-            raise BridgeError("LeftPanelManager is not available")
-        return lp
+        if lp:
+            return lp
+        vm = self.find_node("QmlViewManager")
+        if vm:
+            ptr = self.property(vm["address"], "leftPanelManager").get("value")
+            if isinstance(ptr, str) and ptr.startswith("0x") and ptr != "0x0":
+                return {"class": "LeftPanelManager", "address": ptr,
+                        "via": "QmlViewManager.leftPanelManager"}
+        raise BridgeError("LeftPanelManager is not available")
 
     def _switch_left_panel(self, kind: str, page: int | None = None) -> dict[str, Any]:
         """Open a left tool panel through LeftPanelManager's invokables.
@@ -497,20 +507,23 @@ class PWSBridge:
                    "hollow": "switchHollowPage"}
         if kind not in methods:
             raise BridgeError("unknown left panel kind: %s" % kind)
-        lp = self._left_panel_manager()
         method = methods[kind]
         attempts: list[tuple[Any, ...]] = []
         if kind == "placing" and page is not None:
             attempts.append((int(page),))
         attempts.append(())
         errors: list[str] = []
-        for args in attempts:
-            try:
-                res = self.call_address(lp["address"], method, *args)
-                return {"backend": "LeftPanelManager.%s" % method,
-                        "args": list(args), "result": res}
-            except BridgeError as exc:
-                errors.append(str(exc))
+        try:
+            lp = self._left_panel_manager()
+            for args in attempts:
+                try:
+                    res = self.call_address(lp["address"], method, *args)
+                    return {"backend": "LeftPanelManager.%s" % method,
+                            "args": list(args), "result": res}
+                except BridgeError as exc:
+                    errors.append(str(exc))
+        except BridgeError as exc:
+            errors.append(str(exc))
         # Compatibility fallback for a PWS build where the method signature
         # is not reachable through the generic scalar call path.
         label = {"placing": "Placing", "edit": "Edit",
@@ -607,7 +620,8 @@ class PWSBridge:
         by_id = {n["id"]: n for n in nodes}
         prefixes = ("AppGlobal", "command_manager", "PhotonFrameBufferObject",
                     "PlaceWindow", "RotateModelWindow", "LayoutModelWindow",
-                    "SupportConfWindow", "SlicedSettingItem", "SlicedSettingPrinter")
+                    "SupportConfWindow", "SlicedSettingItem", "SlicedSettingPrinter",
+                    "QmlViewManager", "LeftPanelManager")
         out = {"controllers": {}}
         for prefix in prefixes:
             n = next((x for x in nodes if x.get("class", "").startswith(prefix + "_")
@@ -637,6 +651,16 @@ class PWSBridge:
                                 ("printOptionsConfig", "PrintOptionsConfig")):
                 out["controllers"][label] = {
                     "address": self.property(si["address"], prop).get("value")}
+        vm = out["controllers"].get("QmlViewManager")
+        if vm:
+            for prop, label in (("leftPanelManager", "LeftPanelManager"),
+                                ("plateDataModel", "PlateDataModel"),
+                                ("supportProfileManager", "SupportProfileManager")):
+                try:
+                    out["controllers"][label] = {
+                        "address": self.property(vm["address"], prop).get("value")}
+                except BridgeError:
+                    pass
         return out
 
     def recovery_dialog(self) -> dict[str, Any]:
@@ -2089,24 +2113,44 @@ class PWSBridge:
         owning CusButton node. No mouse or screenshot is involved."""
         nodes = self.request("tree").get("nodes", [])
         by_id = {n["id"]: n for n in nodes}
-        for n in nodes:
-            if not n["class"].startswith(("CusToolTipArea_", "CusLabel_")):
-                continue
-            try:
-                r = self.property(n["address"], "text")
-            except BridgeError:
-                continue
-            if r.get("value") != text:
-                continue
+        left_tool_labels = {"Placing", "Edit", "Hollow/Punch"}
+
+        def under_left_tool_button(n: dict[str, Any]) -> bool:
             cur = n
-            for _ in range(6):
-                if "Button" in cur["class"] or "Btn" in cur["class"]:
-                    return {"label_node": n, "button": cur}
-                parent = by_id.get(cur.get("parent", -1))
-                if not parent:
-                    break
-                cur = parent
-        return None
+            for _ in range(12):
+                if cur.get("class", "").startswith("CusHollowBtn_"):
+                    return True
+                cur = by_id.get(cur.get("parent", -1))
+                if not cur:
+                    return False
+            return False
+
+        def scan(candidates: list[dict[str, Any]]) -> dict[str, Any] | None:
+            for n in candidates:
+                if not n["class"].startswith(("CusToolTipArea_", "CusLabel_")):
+                    continue
+                try:
+                    r = self.property(n["address"], "text")
+                except BridgeError:
+                    continue
+                if r.get("value") != text:
+                    continue
+                cur = n
+                for _ in range(6):
+                    if "Button" in cur["class"] or "Btn" in cur["class"]:
+                        return {"label_node": n, "button": cur}
+                    parent = by_id.get(cur.get("parent", -1))
+                    if not parent:
+                        break
+                    cur = parent
+            return None
+
+        if text in left_tool_labels:
+            found = scan([n for n in nodes if under_left_tool_button(n)])
+            if found:
+                return found
+            # Unknown PWS layout: retain the exhaustive compatibility path.
+        return scan(nodes)
 
     def click_button(self, text: str) -> dict[str, Any]:
         """Emit the clicked signal of a QML button (internal Qt signal, not a mouse click)."""

@@ -55,6 +55,12 @@ a Windows named mutex (`Local\pws_bridge_probe_request_v1`) and closes the pipe
 handle immediately after every request. Concurrent MCP sessions can therefore
 share one running PWS instance without one session holding the pipe forever.
 
+`LeftPanelManager` is not a QML tree node in a fresh PWS 4.3.0 process; QML
+reaches it through the `qmlViewManager.leftPanelManager` singleton. The bridge
+first tries the QML singleton property, then falls back to the native QML button
+signal. The left-toolbar label lookup is restricted to `CusHollowBtn` subtrees,
+so the fallback scans a few labels instead of all ~650.
+
 ## Not ported by design
 
 Desktop UI automation is intentionally excluded: `pw_click`, `pw_keys` and desktop

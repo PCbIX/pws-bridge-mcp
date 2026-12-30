@@ -41,7 +41,7 @@ in-process bridge. Термины: **verified** — проверено на жи
 | `PlaceWindow` / `PlaceManager` | размещение/трансформации; `currentPage=1` — окно Rotate | verified |
 | `RotateModelWindow.qmlRotate` | `QmlRotate.rotateX/Y/Z`, `reset`, `rotateByFace` | verified (после `PlaceManager.currentPage=1`) |
 | `LayoutModelWindow.qmlLayout` | `QmlLayout.layoutAll()` — прямой вызов после `PlaceManager.currentPage=4`; проверено на двух моделях (~1.4 с) | verified |
-| `LeftPanelManager` | `switchPlacingPage(type)`, `switchEditPage`, `switchHollowPage` — прямое открытие левых панелей без поиска кнопок по подписям | verified (placing/edit/hollow) |
+| `LeftPanelManager` | `switchPlacingPage(type)`, `switchEditPage`, `switchHollowPage` — прямой контроллер; в QML доступен как `qmlViewManager.leftPanelManager` (QmlViewManager — QML-singleton, не узел дерева); fallback — QML-сигнал кнопки | verified (placing/edit/hollow) |
 | `SupportConfWindow` | `qmlSupport`, `currentSupportScript`, `SupportProfileManager` | verified |
 | `SupportProfileManager` | `active_support`, `loadSupport(path)`, `version` | `loadSupport("Light")` — ошибка, нужен путь |
 | `SlicedSettingPrinter` | `saveToDisk/0`, `return3DEditor`, `get_sliced_suffix`, `qmlSlice` | verified |

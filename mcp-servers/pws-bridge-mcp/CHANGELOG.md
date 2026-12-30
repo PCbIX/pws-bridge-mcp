@@ -2,6 +2,20 @@
 
 Все даты по локальному времени Windows (Europe/Moscow), 2026-12-28/29.
 
+## Раунд 89 — 2026-12-30 (LeftPanelManager после свежего запуска)
+
+- Симптом: на свежем PWS `find_node("LeftPanelManager")` не находил узел, и
+  `pw_hollow` падал с `LeftPanelManager is not available`. Это не дочерний
+  элемент QML-дерева: QML обращается к нему как
+  `qmlViewManager.leftPanelManager` (QML-singleton QmlViewManager).
+- `_left_panel_manager` теперь ищет `QmlViewManager` в дереве и читает
+  свойство `leftPanelManager`; если singleton недоступен, `_switch_left_panel`
+  не падает, а использует штатный QML-сигнал кнопки как fallback.
+- `find_button` для кнопок левой панели (`Placing`, `Edit`, `Hollow/Punch`)
+  проверяет только подписи внутри `CusHollowBtn`, а не все ~650 подписей.
+- `pw_controls` теперь включает `QmlViewManager`/`LeftPanelManager` и
+  производные `PlateDataModel`/`SupportProfileManager`, если они доступны.
+
 ## Раунд 88 — 2026-12-30 (несколько MCP-сессий на один PWS)
 
 - Симптом: в другой сессии `pw_layout` возвращал
