@@ -2,6 +2,21 @@
 
 Все даты по локальному времени Windows (Europe/Moscow), 2026-12-28/29.
 
+## Раунд 97 — 2026-12-30 (Hollow ждёт завершения, Punch success)
+
+- `pw_hollow` больше не возвращается через 4–5 секунд с «подожди»:
+  после Apply/Update он читает геометрию выбранной модели и ждёт, пока
+  vertex/triangle counts изменятся и стабилизируются (или появится
+  TASK_HOLLOW_MESH). Возвращает `completion_verified=true` и
+  `log_evidence="geometry_changed"`; таймаут 180 с.
+- `_left_panel_manager` делает один запрос дерева вместо двух.
+- `pw_punch`: `success` больше не зависит от отсутствующей строки лога —
+  учитываются `perforate_result.ok/result`, новые модели (`keep=True`) и
+  отсутствие error/dialog. На тестовой asymmetric.stl `keep=True` создал
+  `asymmetric.stl_keep1`, но старый log-критерий давал success=false.
+- В `pw_env` добавлены `mainwindow_module`, `gizmo_controller`,
+  `punch_preview_rva_readable` для диагностики.
+
 ## Раунд 96 — 2026-12-30 (полный аудит и ревью)
 
 - `clear_scene` больше не использует одиночный `clearscene`, который оставлял

@@ -556,10 +556,13 @@ class PWSBridge:
         It is not always a child in the QObject tree: in PWS 4.3.0 it is the
         `leftPanelManager` property of the QML singleton `QmlViewManager`.
         """
-        lp = self.find_node("LeftPanelManager")
+        nodes = self.request("tree").get("nodes", [])
+        lp = next((n for n in nodes
+                   if n.get("class", "").startswith("LeftPanelManager")), None)
         if lp:
             return lp
-        vm = self.find_node("QmlViewManager")
+        vm = next((n for n in nodes
+                   if n.get("class", "").startswith("QmlViewManager")), None)
         if vm:
             ptr = self.property(vm["address"], "leftPanelManager").get("value")
             if isinstance(ptr, str) and ptr.startswith("0x") and ptr != "0x0":
@@ -655,7 +658,7 @@ class PWSBridge:
 
     def environment(self) -> dict[str, Any]:
         modules = self.request("modules").get("modules", [])
-        return {
+        out = {
             "pws_pid": self.pid,
             "probe": self.request("ping"),
             "module_count": len(modules),
@@ -665,6 +668,22 @@ class PWSBridge:
                                 if m.get("name", "").lower() == "anycubicphotonworkshop.exe"), None),
             "model_count": self.models().get("count", 0),
         }
+        main = next((m for m in modules
+                     if m.get("name", "").lower() == "mainwindow.dll"), None)
+        out["mainwindow_module"] = main
+        if main:
+            base = int(str(main.get("base", "0")), 16)
+            try:
+                out["gizmo_controller"] = "0x%x" % self._read_u64(base + 0x3b61898)
+            except BridgeError as exc:
+                out["gizmo_controller_error"] = str(exc)
+            try:
+                self._read_mem(base + 0x4dbbb0, 1)
+                out["punch_preview_rva_readable"] = True
+            except BridgeError as exc:
+                out["punch_preview_rva_readable"] = False
+                out["punch_preview_rva_error"] = str(exc)
+        return out
 
     def inventory(self) -> dict[str, Any]:
         nodes = self.request("tree").get("nodes", [])
@@ -1137,25 +1156,63 @@ class PWSBridge:
                 break
         if not btn:
             raise BridgeError("hollow Apply/Update button not found")
+        selected_models = [m for m in self.models_with_properties()
+                           if m.get("selected")]
+        selected_id = int(selected_models[0]["id"]) if selected_models else None
+        before_geom = None
+        if selected_id is not None:
+            try:
+                g0 = self.geometry(selected_id, include_mesh=False)
+                before_geom = (g0.get("vertex_count"), g0.get("triangle_count"))
+            except BridgeError:
+                before_geom = None
         log = self._slice_log()
         before_log = log.stat().st_size if log else 0
         clicked = self.request("emit0 %d clicked" % int(btn["id"]))
         evidence = None
-        # The new PWS process may not flush application_Log.log. Do not hold
-        # the MCP call for 30 s waiting for a log line that may never arrive;
-        # poll briefly, then return and let the caller verify geometry.
-        deadline = time.time() + 4.0
+        progress_node = self.find_node("GlobalProgressBar")
+        progress = {"present": False, "visible": False}
+        progress_seen = False
+        completed = False
+        last_sig = None
+        deadline = time.time() + 180.0
+        grace_until = time.time() + 5.0
         while time.time() < deadline:
             tail = self._log_tail(log, before_log) if log else ""
             hits = [l for l in tail.splitlines() if "TASK_HOLLOW_MESH" in l]
             if hits:
                 evidence = hits[-1]
+                completed = True
                 break
-            time.sleep(0.5)
-        try:
-            progress = self._progress_state()
-        except BridgeError:
-            progress = {"present": False, "visible": False}
+            if selected_id is not None and before_geom is not None:
+                try:
+                    g1 = self.geometry(selected_id, include_mesh=False)
+                    sig = (g1.get("vertex_count"), g1.get("triangle_count"))
+                except BridgeError:
+                    sig = None
+                if sig is not None and sig != before_geom:
+                    # Require two identical changed reads so a partially
+                    # rebuilt mesh is not mistaken for completion.
+                    if last_sig == sig:
+                        evidence = "geometry_changed"
+                        completed = True
+                        break
+                    last_sig = sig
+                else:
+                    last_sig = None
+            if progress_node:
+                progress = self._progress_state(progress_node)
+                active = bool(progress.get("visible")) or bool(progress.get("clickCancel"))
+                if active:
+                    progress_seen = True
+                elif progress_seen:
+                    break
+            if not progress_seen and time.time() > grace_until:
+                break
+            time.sleep(0.4)
+        if progress_seen and evidence is None:
+            evidence = "progress_bar_completed"
+            completed = True
         out = {"fields_before": before, "fields_after": after,
                "set_results": attempts, "clicked": clicked,
                "lattice_structure_before": lattice_before,
@@ -1166,7 +1223,8 @@ class PWSBridge:
                "hollow_maxCavityNum_after": max_cavity_after,
                 "log_evidence": evidence,
                 "progress": progress,
-                "completion_verified": evidence is not None}
+                "progress_seen": progress_seen,
+                "completion_verified": completed or evidence is not None}
         try:
             out["models"] = self.models_with_properties()
         except BridgeError as exc:
@@ -1779,12 +1837,13 @@ class PWSBridge:
                 "qvisible %s item" % node["address"]).get("visible", False))
         except BridgeError:
             pass
-        try:
-            props = {
-                key: self.property(node["address"], key).get("value")
-                for key in ("processMsg", "_status", "maxProgressValue")}
-        except BridgeError:
-            props = {}
+        props = {}
+        for key in ("processMsg", "_status", "maxProgressValue",
+                    "clickCancel", "visible", "opacity"):
+            try:
+                props[key] = self.property(node["address"], key).get("value")
+            except BridgeError:
+                pass
         return {"present": True, "visible": visible, **props}
 
     def _failed_hole_dialog_state(self) -> dict[str, Any]:
@@ -1899,7 +1958,19 @@ class PWSBridge:
             self._write_mem(gz + 0x144, struct.pack("<3f", *point))
             self._write_mem(gz + 0x160, struct.pack("<Q", model_transform))
             self._write_mem(gz + 0x188, b"\x01\x01\x00")
-            self.request("callthis %d %d" % (base + 0x4dbbb0, gz))
+            preview_fn = base + 0x4dbbb0
+            try:
+                self._read_mem(preview_fn, 1)
+            except BridgeError as exc:
+                raise BridgeError(
+                    "Punch preview entry unreadable at 0x%x (mainwindow base 0x%x): %s" %
+                    (preview_fn, base, exc))
+            try:
+                self.request("callthis %d %d" % (preview_fn, gz))
+            except BridgeError as exc:
+                raise BridgeError(
+                    "Punch preview callthis failed (fn=0x%x, gz=0x%x): %s" %
+                    (preview_fn, gz, exc))
             time.sleep(0.3)
             preview = self._read_u64(gz + 0x190)
             if not preview:
@@ -1968,7 +2039,11 @@ class PWSBridge:
                 break
             time.sleep(0.3)
 
-        success = (bool(completed) and not error and not dialog_title and
+        native_ok = bool(perforate_result.get("ok") and perforate_result.get("result"))
+        # PWS may not flush application_Log.log in a fresh process; model
+        # creation (keep=True) or the native perforate result is stronger
+        # evidence than the missing `onModelPerforated` line.
+        success = (native_ok and not error and not dialog_title and
                    not dialog_desc and (bool(new_models) if keep else True) and
                    not progress.get("visible", False))
         return {
