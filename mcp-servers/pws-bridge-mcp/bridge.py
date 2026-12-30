@@ -14,6 +14,8 @@ import re
 import struct
 import ctypes
 import ctypes.wintypes as wt
+import functools
+import threading
 from pathlib import Path
 from typing import Any, Callable
 
@@ -29,46 +31,57 @@ class BridgeError(RuntimeError):
     pass
 
 
-class _BridgeRequestMutex:
-    """Cross-process mutex around the single PWS probe pipe.
+class _NamedMutex:
+    """Thread-safe lazy wrapper around a Windows named mutex."""
 
-    DSH starts one stdio MCP child per session/preset, but the injected probe
-    exposes one pipe instance. Without this mutex one MCP child can hold the
-    pipe and every other child reports "probe pipe not available".
-    """
+    _handles: dict[str, tuple[Any, Any]] = {}
+    _init_lock = threading.Lock()
 
-    _handle = None
-    _k32 = None
-
-    @classmethod
-    def _get(cls):
-        if cls._handle:
-            return cls._handle
-        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        k32.CreateMutexW.argtypes = [wt.LPVOID, wt.BOOL, wt.LPCWSTR]
-        k32.CreateMutexW.restype = wt.HANDLE
-        k32.WaitForSingleObject.argtypes = [wt.HANDLE, wt.DWORD]
-        k32.WaitForSingleObject.restype = wt.DWORD
-        k32.ReleaseMutex.argtypes = [wt.HANDLE]
-        k32.ReleaseMutex.restype = wt.BOOL
-        h = k32.CreateMutexW(None, False, "Local\\pws_bridge_probe_request_v1")
-        if not h:
-            raise ctypes.WinError(ctypes.get_last_error())
-        cls._handle = h
-        cls._k32 = k32
-        return h
+    def __init__(self, name: str, timeout_ms: int = 30000):
+        self.name = name
+        self.timeout_ms = timeout_ms
+        self.handle = None
+        self.k32 = None
 
     def __enter__(self):
-        h = self._get()
-        rc = self._k32.WaitForSingleObject(h, 30000)
+        with _NamedMutex._init_lock:
+            entry = _NamedMutex._handles.get(self.name)
+            if entry is None:
+                k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                k32.CreateMutexW.argtypes = [wt.LPVOID, wt.BOOL, wt.LPCWSTR]
+                k32.CreateMutexW.restype = wt.HANDLE
+                k32.WaitForSingleObject.argtypes = [wt.HANDLE, wt.DWORD]
+                k32.WaitForSingleObject.restype = wt.DWORD
+                k32.ReleaseMutex.argtypes = [wt.HANDLE]
+                k32.ReleaseMutex.restype = wt.BOOL
+                h = k32.CreateMutexW(None, False, self.name)
+                if not h:
+                    raise ctypes.WinError(ctypes.get_last_error())
+                entry = (h, k32)
+                _NamedMutex._handles[self.name] = entry
+            self.handle, self.k32 = entry
+        rc = self.k32.WaitForSingleObject(self.handle, self.timeout_ms)
         if rc not in (0, 0x80):  # WAIT_OBJECT_0, WAIT_ABANDONED
-            raise BridgeError("timed out waiting for PWS bridge mutex")
+            raise BridgeError("timed out waiting for mutex %s" % self.name)
         return self
 
     def __exit__(self, exc_type, exc, tb):
-        if self._handle:
-            self._k32.ReleaseMutex(self._handle)
+        if self.handle:
+            self.k32.ReleaseMutex(self.handle)
         return False
+
+
+_REQUEST_MUTEX = _NamedMutex("Local\\pws_bridge_probe_request_v1")
+_OPERATION_MUTEX = _NamedMutex("Local\\pws_bridge_probe_operation_v1", 120000)
+
+
+def _serialized(fn):
+    """Serialize a whole high-level PWS operation across MCP processes."""
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with _OPERATION_MUTEX:
+            return fn(*args, **kwargs)
+    return wrapper
 
 
 class PWSBridge:
@@ -118,7 +131,7 @@ class PWSBridge:
             try:
                 # Serialize across MCP children and release the single pipe
                 # connection immediately after each request.
-                with _BridgeRequestMutex():
+                with _REQUEST_MUTEX:
                     pipe = self._connect()
                     try:
                         result = pipe.request(command)
@@ -151,6 +164,7 @@ class PWSBridge:
             time.sleep(0.2)
         raise BridgeError("timed out waiting for %s" % what)
 
+    @_serialized
     def load_file(self, path: str | os.PathLike[str], timeout: float = 30.0) -> list[dict[str, Any]]:
         path = os.path.abspath(str(path))
         if not os.path.isfile(path):
@@ -160,6 +174,7 @@ class PWSBridge:
         self._wait_for(lambda: len(self.model_list()) > before, timeout, "model import: " + os.path.basename(path))
         return self.model_list()
 
+    @_serialized
     def open_files(self, paths: list[str], clear_scene: bool = False,
                    timeout: float = 60.0) -> list[dict[str, Any]]:
         if clear_scene:
@@ -168,11 +183,30 @@ class PWSBridge:
             self.load_file(path, timeout=timeout)
         return self.model_list()
 
+    @_serialized
     def clear_scene(self, timeout: float = 30.0) -> list[dict[str, Any]]:
-        self.request("clearscene")
-        self._wait_for(lambda: len(self.model_list()) == 0, timeout, "scene clear")
-        return self.model_list()
+        # PWS's command_delete_selected_model deletes only the active row in
+        # some tool states (the probe's clearscene left the last model behind).
+        # Delete one model by id at a time through the working Edit-page path.
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            models = self.model_list()
+            if not models:
+                return []
+            try:
+                self.delete_model(models[0]["id"])
+            except BridgeError:
+                pass
+            time.sleep(0.2)
+        remaining = self.model_list()
+        if remaining:
+            raise BridgeError(
+                "scene clear timed out; remaining models: %s" %
+                ", ".join("%s:%s" % (m.get("id"), m.get("name"))
+                          for m in remaining))
+        return []
 
+    @_serialized
     def select(self, name: str = "all") -> dict[str, Any]:
         models = self.model_list()
         if name == "all":
@@ -196,6 +230,7 @@ class PWSBridge:
         return {"selected": target["id"], "name": target.get("name", ""),
                 "models": self.model_list()}
 
+    @_serialized
     def fix_models(self, ids: list[int]) -> dict[str, Any]:
         """Run PWS's internal fixModelByIds on the given model ids."""
         if not ids:
@@ -227,6 +262,7 @@ class PWSBridge:
             raise BridgeError("QmlSlice pointer is not available")
         return ptr
 
+    @_serialized
     def slice(self, timeout: float = 900.0) -> dict[str, Any]:
         """Start slicing through QmlSlice.ClickSliceButton and wait until PWS's
         slicer publishes LayerImageService: updated slicer in application_Log.log."""
@@ -234,16 +270,31 @@ class PWSBridge:
         before = log.stat().st_size if log else 0
         try:
             qs = self._qml_slice()
-            clicked = {"backend": "QmlSlice.ClickSliceButton",
-                       "result": self.call_address(qs, "ClickSliceButton")}
+            nodes = self.request("tree").get("nodes", [])
+            qnode = next((n for n in nodes
+                          if str(n.get("address", "")).lower() == qs.lower()), None)
+            if not qnode:
+                raise BridgeError("QmlSlice is not present in the QObject tree")
+            # ClickSliceButton is a signal, not an invokable method; emit the
+            # signal on QmlSlice directly (no QML button click).
+            clicked = {"backend": "QmlSlice.ClickSliceButton signal",
+                       "result": self.request("emit0 %d ClickSliceButton" %
+                                             int(qnode["id"]))}
         except BridgeError as exc:
             # Compatibility fallback for a PWS build where the signal is not
             # invokable through the generic call path.
             clicked = self.click_button("Slice Plate")
             clicked["direct_error"] = str(exc)
-        prompt = self.find_node("SupportModelCheckWindow")
+        before_models = self.model_list()
+        before_ids = {m.get("id") for m in before_models}
+        model_changed = False
+        prompt = None
         prompt_handled = False
         evidence = None
+        progress_node = self.find_node("GlobalProgressBar")
+        progress_seen = False
+        progress = {"present": False, "visible": False}
+        started = time.time()
         deadline = time.time() + timeout
         # In a clean state the click itself slices. If it does not within a short grace
         # period, the support-check dialog is the next step (OK = support then slice).
@@ -254,13 +305,31 @@ class PWSBridge:
                 if hits:
                     evidence = hits[-1]
                     break
-            if not prompt_handled and time.time() > deadline - timeout + 3.0 and prompt:
-                prompt_handled = True
-                ok = self.call_address(prompt["address"], "ok")
-            time.sleep(1.0)
+            if not prompt_handled and time.time() > started + 3.0:
+                if prompt is None:
+                    prompt = self.find_node("SupportModelCheckWindow")
+                if prompt:
+                    prompt_handled = True
+                    self.call_address(prompt["address"], "ok")
+            after_models = self.model_list()
+            after_ids = {m.get("id") for m in after_models}
+            if after_ids and after_ids != before_ids:
+                model_changed = True
+                evidence = "slice_model_replaced"
+                break
+            if progress_node:
+                progress = self._progress_state(progress_node)
+                if progress.get("visible"):
+                    progress_seen = True
+                elif progress_seen:
+                    evidence = "progress_bar_completed"
+                    break
+            time.sleep(0.5)
         return {"finished": evidence is not None, "clicked": clicked,
                 "support_prompt_handled": prompt_handled,
-                "log_evidence": evidence, "timeout_s": timeout}
+                "log_evidence": evidence, "progress_seen": progress_seen,
+                "progress": progress, "model_changed": model_changed,
+                "timeout_s": timeout}
 
     @staticmethod
     def _pws_native_window(pid: int, title_part: str) -> int | None:
@@ -340,6 +409,7 @@ class PWSBridge:
         user32.EnumChildWindows(hwnd, cb, 0)
         return found
 
+    @_serialized
     def save_slice(self, path: str, overwrite: bool = False, timeout_s: float = 600.0) -> dict[str, Any]:
         """Save the current sliced plate through PWS's own Save to Disk action.
         PWS exposes no path argument; its native #32770 dialog is filled by window
@@ -425,6 +495,7 @@ class PWSBridge:
         return {"saved": False, "path": target, "folder": folder,
                 "error": "file did not appear before timeout"}
 
+    @_serialized
     def camera_snapshot(self, path: str | None = None, method: str = "modelPrevImage",
                         ensure_slice: bool = True, timeout_s: float = 900.0) -> dict[str, Any]:
         """Return a PWS camera/plate preview image (QImage) as PNG, not a desktop screenshot.
@@ -563,6 +634,7 @@ class PWSBridge:
     def models_with_properties(self) -> list[dict[str, Any]]:
         return [self.model_properties(m) for m in self.model_list()]
 
+    @_serialized
     def auto_support(self, generate: bool = True) -> dict[str, Any]:
         """Generate/modify supports through SupportConfWindow.qmlSupport.
 
@@ -729,6 +801,7 @@ class PWSBridge:
                         for k, v in buttons.items()}}
         return {"present": False}
 
+    @_serialized
     def apply_support_script(self, name: str) -> dict[str, Any]:
         """Apply a factory support preset (Light/Medium/Heavy) from PWS's own
         support_config.json to the live QmlSupport.currentSupportScript wrappers."""
@@ -797,6 +870,7 @@ class PWSBridge:
                 "sections": sections, "applied_fields": len(applied),
                 "missing_fields": missing}
 
+    @_serialized
     def hollow(self, wall_thickness_mm: float | None = None,
                accuracy_mm: float | None = None,
                cell_size_mm: float | None = 10.0,
@@ -995,6 +1069,40 @@ class PWSBridge:
         if "Max Cavity Number" in before:
             max_cavity_before = before["Max Cavity Number"]
             max_cavity_after = after["Max Cavity Number"]
+        missing_controls = [lab for lab, value in wanted.items()
+                            if value is not None and lab not in spin_map]
+        if missing_controls:
+            raise BridgeError(
+                "Hollow controls not found or not writable: %s" %
+                ", ".join(missing_controls))
+        if filter_type is not None and (filter_before is None or filter_after is None):
+            raise BridgeError("Hollow Filter Type control not found or not readable")
+        for lab, value in wanted.items():
+            if value is None or lab not in after:
+                continue
+            try:
+                got = float(str(after[lab]).replace(",", "."))
+                expected = float(value)
+            except (TypeError, ValueError):
+                continue
+            if abs(got - expected) > 0.051:
+                raise BridgeError(
+                    "Hollow read-back mismatch for %s: requested %s, got %s" %
+                    (lab, expected, got))
+        if filter_type is not None:
+            try:
+                if int(float(str(filter_after))) != int(filter_type):
+                    raise BridgeError(
+                        "Hollow Filter Type read-back mismatch: requested %s, got %s" %
+                        (filter_type, filter_after))
+            except (TypeError, ValueError):
+                raise BridgeError("Hollow Filter Type read-back is not numeric: %s" %
+                                  filter_after)
+        if lattice_structure is not None and lattice_after is not None:
+            if int(lattice_after) != int(lattice_structure):
+                raise BridgeError(
+                    "Hollow latticeStructure read-back mismatch: requested %s, got %s" %
+                    (lattice_structure, lattice_after))
         btn = None
         for n in nodes:
             if under(n) and n.get("class", "").startswith("CusToolTipArea_") and \
@@ -1445,6 +1553,7 @@ class PWSBridge:
             "warnings": warnings,
         }
 
+    @_serialized
     def geometry(self, model_id: int | None = None,
                  include_mesh: bool = True,
                  include_normals: bool = False) -> dict[str, Any]:
@@ -1584,6 +1693,12 @@ class PWSBridge:
                 result["nearest_face_normal"] = [
                     round(nx / length, 6), round(ny / length, 6),
                     round(nz / length, 6)]
+                dot = (nx * normal[0] + ny * normal[1] + nz * normal[2]) / length
+                result["normal_dot_face"] = round(dot, 6)
+                if dot < 0.2:
+                    raise BridgeError(
+                        "Punch normal is not aligned with the nearest surface "
+                        "face (dot=%.3f); choose an outward surface normal" % dot)
         # PWS 4.3.0 can leave GizmoController in a bad state (and can crash
         # shortly afterwards) when preview is asked to punch deeper than the
         # local wall. Check the first surface behind the point along -normal
@@ -1618,6 +1733,10 @@ class PWSBridge:
                 t = (e2x * qx + e2y * qy + e2z * qz) * inv
                 if t > 1e-3 and (nearest is None or t < nearest):
                     nearest = t
+            if nearest is None:
+                raise BridgeError(
+                    "could not find an interior surface along -normal; "
+                    "local wall thickness is unverified (refusing Punch)")
             if nearest is not None:
                 result["local_thickness_mm"] = round(nearest, 4)
                 # Require a real margin below the local wall thickness. PWS
@@ -1630,8 +1749,9 @@ class PWSBridge:
                         "point or reduce L2" % (nearest, float(min_thickness_mm)))
         return result
 
-    def _progress_state(self) -> dict[str, Any]:
-        node = self.find_node("GlobalProgressBar")
+    def _progress_state(self, node: dict[str, Any] | None = None) -> dict[str, Any]:
+        if node is None:
+            node = self.find_node("GlobalProgressBar")
         if not node:
             return {"present": False, "visible": False}
         visible = False
@@ -1679,6 +1799,7 @@ class PWSBridge:
                 pass
         return False
 
+    @_serialized
     def punch(self, point_x: float, point_y: float, point_z: float,
               normal_x: float = 0.0, normal_y: float = 0.0,
               normal_z: float = 1.0, d1: float = 4.0,
@@ -1696,8 +1817,10 @@ class PWSBridge:
         self.request("ping")
         point = [float(point_x), float(point_y), float(point_z)]
         normal = [float(normal_x), float(normal_y), float(normal_z)]
-        if not any(abs(v) > 1e-9 for v in normal):
+        normal_length = sum(v * v for v in normal) ** 0.5
+        if normal_length < 1e-9:
             raise BridgeError("normal vector must be non-zero")
+        normal = [v / normal_length for v in normal]
 
         busy: dict[str, Any] = {"present": False, "visible": False}
         wait_deadline = time.time() + max(1.0, float(timeout_s))
@@ -1747,44 +1870,45 @@ class PWSBridge:
         gz = self._read_u64(base + 0x3b61898)
         if not gz:
             raise BridgeError("GizmoController pointer is unavailable")
-        self.call_address(hex(gz), "enablePerforation")
-        self.call_address(hex(gz), "storePerfoationParas", perf["address"])
-        time.sleep(0.4)
-
-        self._write_mem(gz + 0x138, struct.pack("<3f", *normal))
-        self._write_mem(gz + 0x144, struct.pack("<3f", *point))
-        self._write_mem(gz + 0x160, struct.pack("<Q", model_transform))
-        self._write_mem(gz + 0x188, b"\x01\x01\x00")
-
-        self.request("callthis %d %d" % (base + 0x4dbbb0, gz))
-        time.sleep(0.3)
-        preview = self._read_u64(gz + 0x190)
-        if not preview:
-            # Do not leave the native tool thinking a preview/perforation is
-            # armed after a failed preview; this was followed by PWS exiting
-            # on the next Punch attempt.
+        preview = perfparas = hole_params = 0
+        hole_point = hole_axis2 = None
+        try:
+            self.call_address(hex(gz), "enablePerforation")
+            self.call_address(hex(gz), "storePerfoationParas", perf["address"])
+            time.sleep(0.4)
+            self._write_mem(gz + 0x138, struct.pack("<3f", *normal))
+            self._write_mem(gz + 0x144, struct.pack("<3f", *point))
+            self._write_mem(gz + 0x160, struct.pack("<Q", model_transform))
+            self._write_mem(gz + 0x188, b"\x01\x01\x00")
+            self.request("callthis %d %d" % (base + 0x4dbbb0, gz))
+            time.sleep(0.3)
+            preview = self._read_u64(gz + 0x190)
+            if not preview:
+                raise BridgeError(
+                    "PWS did not create the Punch preview/PerfParas; the point was "
+                    "rejected before perforate (check local wall thickness and normal)")
+            perfparas = self._read_u64(preview + 0x208)
+            if perfparas:
+                hole_params = self._read_u64(perfparas + 0x28)
+                if hole_params:
+                    hole_point = list(struct.unpack(
+                        "<3f", self._read_mem(hole_params + 0x68, 12)))
+                    hole_axis2 = list(struct.unpack(
+                        "<3f", self._read_mem(hole_params + 0x74, 12)))
+            before = self.model_list()
+            before_ids = {m.get("id") for m in before}
+            log = self._slice_log()
+            offset = log.stat().st_size if log else 0
+        except Exception as exc:
+            disarm_error = None
             try:
                 self._write_mem(gz + 0x188, b"\x00\x00\x00")
-            except BridgeError:
-                pass
-            raise BridgeError(
-                "PWS did not create the Punch preview/PerfParas; the point was "
-                "rejected before perforate (check local wall thickness and normal)")
-        perfparas = self._read_u64(preview + 0x208)
-        hole_params = 0
-        hole_point = hole_axis2 = None
-        if perfparas:
-            hole_params = self._read_u64(perfparas + 0x28)
-            if hole_params:
-                hole_point = list(struct.unpack(
-                    "<3f", self._read_mem(hole_params + 0x68, 12)))
-                hole_axis2 = list(struct.unpack(
-                    "<3f", self._read_mem(hole_params + 0x74, 12)))
-
-        before = self.model_list()
-        before_ids = {m.get("id") for m in before}
-        log = self._slice_log()
-        offset = log.stat().st_size if log else 0
+            except BridgeError as disarm_exc:
+                disarm_error = str(disarm_exc)
+            if disarm_error:
+                raise BridgeError("%s; additionally failed to disarm Punch: %s" %
+                                  (exc, disarm_error)) from exc
+            raise
         perforate_result = self.request(
             "callthis %d %d" % (base + 0x4ef340, gz))
 
@@ -1854,6 +1978,7 @@ class PWSBridge:
             "backend": "native PWS point/normal + GizmoController::perforate (no mouse)",
         }
 
+    @_serialized
     def delete_model(self, target: str | int) -> dict[str, Any]:
         """Delete one model by id or exact name; all other models stay intact."""
         self.request("ping")
@@ -1917,6 +2042,7 @@ class PWSBridge:
     def _qml_float(value: Any) -> float:
         return float(str(value).replace(",", "."))
 
+    @_serialized
     def scale(self, factor_x: float = 1.0, factor_y: float = 1.0,
               factor_z: float = 1.0, model_id: int | None = None) -> dict[str, Any]:
         """Scale the selected model(s) by per-axis multipliers."""
@@ -1963,6 +2089,7 @@ class PWSBridge:
             "model_ids": [int(m["id"]) for m in selected],
         }
 
+    @_serialized
     def mirror(self, axis: str, enabled: bool = True) -> dict[str, Any]:
         """Toggle mirror on x/y/z using PWS's own QmlMirror action."""
         self.request("ping")
@@ -2015,6 +2142,7 @@ class PWSBridge:
             "model_ids": [int(m["id"]) for m in selected],
         }
 
+    @_serialized
     def legacy_punch(self, face_id: int, x: float | None = None, y: float | None = None,
                      z: float | None = None, angle: float | None = None,
                      r1: float | None = None, r2: float | None = None,
@@ -2081,6 +2209,7 @@ class PWSBridge:
                 "log": lines[-6:], "new_models": new_models,
                 "models": after}
 
+    @_serialized
     def set_platform_only(self, enabled: bool) -> dict[str, Any]:
         """Select QmlSupport's automatic support mode (0=normal, 1=platform)."""
         win = self.find_node("SupportConfWindow_")
@@ -2107,6 +2236,7 @@ class PWSBridge:
         return {"machine": machine_name, "machine_options": machine_options,
                 "definitions": definitions}
 
+    @_serialized
     def handle_recovery(self, action: str = "restore") -> dict[str, Any]:
         """Control the Scene File recovery prompt. action: status | restore | cancel."""
         if action == "status":
@@ -2202,6 +2332,7 @@ class PWSBridge:
                 "ok": ({"id": ok_btn["id"], "class": ok_btn["class"],
                         "address": ok_btn["address"]} if ok_btn else None)}
 
+    @_serialized
     def handle_open_scene(self, action: str = "status") -> dict[str, Any]:
         """Control the Open Scene printer dialog. action: status | discard | add."""
         if action == "status":
@@ -2340,6 +2471,7 @@ class PWSBridge:
         res = self.request("emit0 %d clicked" % int(btn["id"]))
         return {"label": text, "button": btn, "bridge_result": res}
 
+    @_serialized
     def layout(self) -> dict[str, Any]:
         """Arrange all objects through QmlLayout.layoutAll and wait for PWS.
 
@@ -2364,21 +2496,29 @@ class PWSBridge:
         progress = {"present": False, "visible": False}
         deadline = time.time() + 180.0
         grace_until = time.time() + 5.0
+        settled = False
         while time.time() < deadline:
             progress = self._progress_state()
             if progress.get("visible"):
                 progress_seen = True
             elif progress_seen:
+                settled = True
                 break
             elif time.time() > grace_until:
+                settled = True
                 break
             time.sleep(0.3)
+        if not settled:
+            raise BridgeError(
+                "layout did not settle within 180 s: %s" %
+                progress.get("processMsg", ""))
         return {"panel_opened": opened, "backend": "QmlLayout.layoutAll",
                 "layout": res, "qml_layout": ql, "progress_seen": progress_seen,
                 "progress": progress,
                 "elapsed_ms": round((time.time() - started) * 1000),
                 "models": self.models()}
 
+    @_serialized
     def rotate(self, x: float = 0.0, y: float = 0.0, z: float = 0.0) -> dict[str, Any]:
         """Rotate the current selection with PWS's own QmlRotate field handlers.
 
@@ -2414,9 +2554,14 @@ class PWSBridge:
         return {"requested": {"x": x, "y": y, "z": z}, "applied": results,
                 "size": size, "page": "rotation", "models": self.models()}
 
+    @_serialized
     def snapshot(self, out_path: str) -> dict[str, Any]:
         # Kept for compatibility with the exploratory tool.
-        return probe.snapshot(self._connect(), out_path)
+        pipe = self._connect()
+        try:
+            return probe.snapshot(pipe, out_path)
+        finally:
+            self.close()
 
 
 _bridge: PWSBridge | None = None

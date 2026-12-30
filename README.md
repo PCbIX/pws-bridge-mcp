@@ -75,20 +75,21 @@ The repository does not modify any MCP client or host profile.
 
 ## PWS-Hollow → Punch: verified parameters
 
-BCC is the default (`lattice_structure=0`, CS=10.0 mm, SR=1.0 mm). Keep the
-groove depth L2 within the wall thickness and place the Punch on the real wall:
+BCC is the default (`lattice_structure=0`, CS=10.0 mm, SR=1.0 mm). Keep at
+least 0.05 mm reserve below the local wall (L2 <= thickness - 0.05) and place
+the Punch on the real wall:
 
 ```python
 pw_hollow(wall_thickness_mm=1.5, accuracy_mm=1.0,
           cell_size_mm=10.0, structure_radius_mm=1.0,
           lattice_structure=0)          # BCC
 pw_punch(point_x, point_y, point_z, normal_x=0, normal_y=1, normal_z=0,
-         d1=3.0, d2=2.0, l1=2.0, l2=1.5, keep=False)
+         d1=3.0, d2=2.0, l1=2.0, l2=1.4, keep=False)
 ```
 
 Native `lattice_structure=0` is BCC and creates the internal lattice; `2` disables it for a clean two-shell hollow (494 vertices / 980 triangles in one test); `1` is FCC. Verified through the public tools:
 
-- BCC dispenser wall 1.5 mm, CS=10, SR=1: nine `keep=False` Punches at z=83 with `d1=3, d2=2, l1=2, l2=1.5` all succeeded and left the internal lattice part unchanged.
+- BCC dispenser wall 1.5 mm, CS=10, SR=1: nine historical `keep=False` Punches at z=83 with `l2=1.5` succeeded before the current 0.05 mm reserve was added; the current guard requires L2 <= 1.45 for a measured 1.5 mm wall.
 - Clean shell wall 2 mm: `keep=True` created a `*_keep1` model and `keep=False` changed 494→554 vertices / 980→1104 triangles, both marked `onModelPerforated` with no error.
 
 `L2=5.0` on the 2 mm wall caused `onPerforationError` and a crash report. The point matters: use `pw_geometry` to choose and validate a real surface point; a narrow top shelf can be rejected as `Shell is too deep`, so choose a vertical wall just below the rim when needed.

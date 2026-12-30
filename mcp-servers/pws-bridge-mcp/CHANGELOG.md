@@ -2,6 +2,27 @@
 
 Все даты по локальному времени Windows (Europe/Moscow), 2026-12-28/29.
 
+## Раунд 96 — 2026-12-30 (полный аудит и ревью)
+
+- `clear_scene` больше не использует одиночный `clearscene`, который оставлял
+  последнюю модель: удаляет модели по одной через `delete_model`.
+  Проверено: `pw_clear_scene` и `pw_prepare` проходят без timeout.
+- Добавлен межпроцессный operation-mutex на всю высокоуровневую операцию
+  (не только на отдельный pipe-RPC); инициализация named mutex защищена
+  `threading.Lock`; `snapshot` освобождает pipe.
+- `pw_punch`: нормаль нормализуется, проверяется совпадение с нормалью
+  ближайшей грани, ray-проверка толщины fail-closed, при любой ошибке до
+  `perforate` состояние GizmoController сбрасывается.
+- `pw_hollow`: если запрошенные `filter_type`/`max_cavity_number`/spинбоксы
+  не найдены или read-back не совпал, Apply не нажимается.
+- `pw_slice`: `ClickSliceButton` — сигнал, а не invokable; эмитится напрямую
+  на QmlSlice, fallback остаётся. Завершение дополнительно определяется по
+  смене id модели; прогресс читается без повторного построения дерева.
+- Полный read-only аудит через MCP: 14/14 вызовов прошли. Действия:
+  select/rotate/scale/mirror/orient/repair/support/prepare/clear/delete/open/
+  layout — прошли; slice/save/check/screenshot — прошли, но slice завершался
+  дольше таймаута и определялся после доработки.
+
 ## Раунд 95 — 2026-12-30 (Layout: прямое состояние и ожидание)
 
 - `QmlLayout.layoutAll()` — правильный прямой вызов; он запускает
