@@ -31,7 +31,32 @@ from bridge import BridgeError, bridge, operation_guard, probe  # noqa: E402
 mcp = FastMCP("pws-bridge-mcp")
 
 
+def _state_snapshot() -> dict:
+    """Compact live PWS state attached to every MCP tool response."""
+    try:
+        b = bridge()
+        models = b.model_list()
+        state = {"running": True, "pid": b.pid,
+                 "model_count": len(models), "models": models}
+        try:
+            state["progress"] = b._progress_state()
+        except Exception as exc:
+            state["progress_error"] = str(exc)
+        try:
+            state["dialogs"] = b.dialogs()
+        except Exception as exc:
+            state["dialogs_error"] = str(exc)
+        return state
+    except Exception as exc:
+        return {"running": False, "error": str(exc)}
+
+
 def _json(value) -> str:
+    if isinstance(value, dict):
+        value = dict(value)
+        value.setdefault("pws_state", _state_snapshot())
+    else:
+        value = {"result": value, "pws_state": _state_snapshot()}
     return json.dumps(value, indent=1, ensure_ascii=False)
 
 
@@ -144,6 +169,13 @@ def pw_geometry(model_id: int = None, include_mesh: bool = True,
     pw_models); otherwise exactly one model must be selected.
     """
     return _json(bridge().geometry(model_id, include_mesh, include_normals))
+
+
+@mcp.tool()
+@_serialized_tool
+def pw_export_stl(path: str, model_id: int = None) -> str:
+    """Export the current live model geometry to a binary STL file."""
+    return _json(bridge().export_stl(path, model_id))
 
 
 @mcp.tool()

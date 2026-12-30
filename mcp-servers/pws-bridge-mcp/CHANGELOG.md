@@ -2,6 +2,16 @@
 
 Все даты по локальному времени Windows (Europe/Moscow), 2026-12-28/29.
 
+## Раунд 100 — 2026-12-30 (состояние PWS в каждом ответе MCP)
+
+- `server._json` теперь добавляет к каждому успешному ответу MCP
+  `pws_state`: running/pid/model_count/models, progress и dialogs.
+- В `dialogs()` добавлено распознавание модального `ModelRepairWindow`
+  (`repair_model.present/visible`, title `Repair Model(s)`), которое раньше
+  не попадало в отчёт и из-за которого состояние PWS казалось нормальным.
+- Добавлен MCP-инструмент `pw_export_stl(path, model_id)` для экспорта
+  текущей живой геометрии PWS в бинарный STL.
+
 ## Раунд 99 — 2026-12-30 (причина падений Punch: модель ещё Evaluating)
 
 - PWS после импорта сразу показывает модель в списке, но ещё находится в

@@ -1740,6 +1740,26 @@ class PWSBridge:
                 a[1] + ab[1] * v + ac[1] * w,
                 a[2] + ab[2] * v + ac[2] * w)
 
+    @_serialized
+    def export_stl(self, path: str, model_id: int | None = None) -> dict[str, Any]:
+        """Write the current live model geometry to a binary STL file."""
+        model, transform = self._choose_model(model_id)
+        modules = self.request("modules").get("modules", [])
+        data = self._model_geometry_data(transform, modules)
+        import trimesh
+        out = os.path.abspath(path)
+        parent = os.path.dirname(out)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        mesh = trimesh.Trimesh(vertices=data["vertices"],
+                               faces=data["triangles"], process=False)
+        mesh.export(out)
+        return {"path": out, "model_id": int(model["id"]),
+                "model_name": model["name"],
+                "vertex_count": int(data["vertex_count"]),
+                "triangle_count": int(data["triangle_count"]),
+                "bytes": os.path.getsize(out)}
+
     def _validate_surface_point(self, point: list[float], normal: list[float],
                                 model_id: int | None,
                                 max_distance_mm: float = 0.75,
@@ -2544,6 +2564,18 @@ class PWSBridge:
                     "description": self.property(hole["address"], "description").get("value", "")}
             except BridgeError:
                 pass
+        repair = self.find_node("ModelRepairWindow")
+        if repair:
+            try:
+                visible = bool(self.request(
+                    "qvisible %s item" % repair["address"]).get("visible", False))
+                out["repair_model"] = {"present": True, "visible": visible,
+                                       "title": "Repair Model(s)"}
+            except BridgeError:
+                out["repair_model"] = {"present": True, "visible": None,
+                                       "title": "Repair Model(s)"}
+        else:
+            out["repair_model"] = {"present": False, "visible": False}
         progress = self.find_node("GlobalProgressBar")
         if progress:
             try:
