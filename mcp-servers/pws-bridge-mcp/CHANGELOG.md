@@ -2,6 +2,23 @@
 
 Все даты по локальному времени Windows (Europe/Moscow), 2026-12-28/29.
 
+## Раунд 87 — 2026-12-30 (прямые вызовы вместо поиска кнопок)
+
+- Причина минутного `pw_layout`: `find_button` перебирал ~650 подписей QML
+  отдельными запросами через pipe, а PWS 4.3.0 содержит 12 525 QObject-узлов.
+  `pw_layout` переведён на прямой `LayoutModelWindow.qmlLayout.layoutAll()`
+  после `PlaceManager.currentPage=4`. Проверено через MCP на двух моделях:
+  внутреннее время 1.36–1.38 с, оболочка вызова 3.7–3.8 с.
+- Открытие левых панелей переведено на `LeftPanelManager`:
+  `switchPlacingPage` (rotate/scale/layout), `switchEditPage` (delete),
+  `switchHollowPage` (hollow/punch). При недоступности метода остаётся
+  совместимый fallback через QML-сигнал кнопки.
+- `pw_slice` пытается вызвать `QmlSlice.ClickSliceButton` напрямую; если
+  сигнал недоступен через generic call, используется прежний путь `Slice Plate`.
+- Проверено через MCP без изменения геометрии: `pw_layout` дважды, затем
+  `pw_rotate(0,0,0)`; обе модели остались на месте (2 модели, bounds не
+  изменились). `pw_rotate` открыл страницу Rotate напрямую.
+
 ## Раунд 86 — 2026-12-30 (чистка standalone-репозитория)
 
 - Поддержанные модули `orient.py`, `printer_profile.py`, `resins.py`,

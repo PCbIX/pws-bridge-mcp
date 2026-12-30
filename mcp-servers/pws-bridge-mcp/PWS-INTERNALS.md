@@ -40,7 +40,8 @@ in-process bridge. Термины: **verified** — проверено на жи
 | `QmlHollowPunch` | поля `currentPage`, `outDiameter`, `insideDiameter`, `extenLengthL1`, `grooveDepthL2`, `keppHole` | verified; `setParas` переносит значения в `PerforationParas` |
 | `PlaceWindow` / `PlaceManager` | размещение/трансформации; `currentPage=1` — окно Rotate | verified |
 | `RotateModelWindow.qmlRotate` | `QmlRotate.rotateX/Y/Z`, `reset`, `rotateByFace` | verified (после `PlaceManager.currentPage=1`) |
-| `LayoutModelWindow.qmlLayout` | `QmlLayout`; кнопка `Layout All` через QML-сигнал | verified |
+| `LayoutModelWindow.qmlLayout` | `QmlLayout.layoutAll()` — прямой вызов после `PlaceManager.currentPage=4`; проверено на двух моделях (~1.4 с) | verified |
+| `LeftPanelManager` | `switchPlacingPage(type)`, `switchEditPage`, `switchHollowPage` — прямое открытие левых панелей без поиска кнопок по подписям | verified (placing/edit/hollow) |
 | `SupportConfWindow` | `qmlSupport`, `currentSupportScript`, `SupportProfileManager` | verified |
 | `SupportProfileManager` | `active_support`, `loadSupport(path)`, `version` | `loadSupport("Light")` — ошибка, нужен путь |
 | `SlicedSettingPrinter` | `saveToDisk/0`, `return3DEditor`, `get_sliced_suffix`, `qmlSlice` | verified |

@@ -165,12 +165,30 @@ class PWSBridge:
         except OSError:
             return ""
 
+    def _qml_slice(self) -> str:
+        """Return the live QmlSlice controller pointer."""
+        si = self.find_node("SlicedSettingItem")
+        if not si:
+            raise BridgeError("SlicedSettingItem is not available")
+        ptr = self.property(si["address"], "qmlSlice").get("value")
+        if not (isinstance(ptr, str) and ptr.startswith("0x") and ptr != "0x0"):
+            raise BridgeError("QmlSlice pointer is not available")
+        return ptr
+
     def slice(self, timeout: float = 900.0) -> dict[str, Any]:
-        """Click the internal Slice Plate button and wait until PWS's slicer publishes
-        LayerImageService: updated slicer in application_Log.log."""
+        """Start slicing through QmlSlice.ClickSliceButton and wait until PWS's
+        slicer publishes LayerImageService: updated slicer in application_Log.log."""
         log = self._slice_log()
         before = log.stat().st_size if log else 0
-        clicked = self.click_button("Slice Plate")
+        try:
+            qs = self._qml_slice()
+            clicked = {"backend": "QmlSlice.ClickSliceButton",
+                       "result": self.call_address(qs, "ClickSliceButton")}
+        except BridgeError as exc:
+            # Compatibility fallback for a PWS build where the signal is not
+            # invokable through the generic call path.
+            clicked = self.click_button("Slice Plate")
+            clicked["direct_error"] = str(exc)
         prompt = self.find_node("SupportModelCheckWindow")
         prompt_handled = False
         evidence = None
@@ -406,6 +424,53 @@ class PWSBridge:
             if n.get("class", "").startswith(class_prefix):
                 return n
         return None
+
+    def _left_panel_manager(self) -> dict[str, Any]:
+        """Return PWS's LeftPanelManager QML controller."""
+        lp = self.find_node("LeftPanelManager")
+        if not lp:
+            raise BridgeError("LeftPanelManager is not available")
+        return lp
+
+    def _switch_left_panel(self, kind: str, page: int | None = None) -> dict[str, Any]:
+        """Open a left tool panel through LeftPanelManager's invokables.
+
+        PWS 4.3.0's QML buttons are found by scanning ~650 labels through the
+        pipe, which is slow.  LeftPanelManager exposes switchPlacingPage,
+        switchEditPage and switchHollowPage directly.  The native method is
+        tried with the requested page first and then without an argument for
+        builds whose switch methods take no parameter.
+        """
+        methods = {"placing": "switchPlacingPage", "edit": "switchEditPage",
+                   "hollow": "switchHollowPage"}
+        if kind not in methods:
+            raise BridgeError("unknown left panel kind: %s" % kind)
+        lp = self._left_panel_manager()
+        method = methods[kind]
+        attempts: list[tuple[Any, ...]] = []
+        if kind == "placing" and page is not None:
+            attempts.append((int(page),))
+        attempts.append(())
+        errors: list[str] = []
+        for args in attempts:
+            try:
+                res = self.call_address(lp["address"], method, *args)
+                return {"backend": "LeftPanelManager.%s" % method,
+                        "args": list(args), "result": res}
+            except BridgeError as exc:
+                errors.append(str(exc))
+        # Compatibility fallback for a PWS build where the method signature
+        # is not reachable through the generic scalar call path.
+        label = {"placing": "Placing", "edit": "Edit",
+                 "hollow": "Hollow/Punch"}[kind]
+        try:
+            res = self.click_button(label)
+            return {"backend": "button", "label": label, "result": res,
+                    "direct_errors": errors}
+        except BridgeError as exc:
+            errors.append(str(exc))
+            raise BridgeError("LeftPanelManager.%s failed: %s" %
+                              (method, "; ".join(errors)))
 
     def property(self, address: str, name: str) -> dict[str, Any]:
         return self.request("prop_addr %s %s" % (address, name))
@@ -669,8 +734,8 @@ class PWSBridge:
         leave a particular control at its current value."""
         root = self.find_node("HollowPunchingWindow_")
         if not root:
-            self.click_button("Hollow/Punch")
-            time.sleep(0.8)
+            self._switch_left_panel("hollow")
+            time.sleep(0.6)
             root = self.find_node("HollowPunchingWindow_")
         if not root:
             raise BridgeError("HollowPunchingWindow is not available")
@@ -1410,8 +1475,8 @@ class PWSBridge:
 
         win = self.find_node("HollowPunchingWindow")
         if not win:
-            self.click_button("Hollow/Punch")
-            time.sleep(0.8)
+            self._switch_left_panel("hollow")
+            time.sleep(0.6)
             win = self.find_node("HollowPunchingWindow")
         if not win:
             raise BridgeError("HollowPunchingWindow is not available")
@@ -1540,8 +1605,8 @@ class PWSBridge:
         # Leave the Punch tool (or another active tool) first: PWS's delete
         # command is ignored while GizmoController's tool mode is active.
         try:
-            self.click_button("Edit")
-            time.sleep(0.4)
+            self._switch_left_panel("edit")
+            time.sleep(0.3)
         except BridgeError:
             pass
         models = self.model_list()
@@ -1575,16 +1640,22 @@ class PWSBridge:
             "models": after,
         }
 
-    def _ensure_placing_panel(self) -> dict:
+    def _ensure_placing_panel(self, page: int | None = None) -> dict:
+        """Open Placing directly and select the requested Placing subpage."""
         t = self.request("tree")["nodes"]
         pw = next((n for n in t if n["class"].startswith("PlaceWindow")), None)
         if not pw:
-            self.click_button("Placing")
-            time.sleep(1.0)
+            self._switch_left_panel("placing", page)
+            time.sleep(0.6)
             t = self.request("tree")["nodes"]
             pw = next((n for n in t if n["class"].startswith("PlaceWindow")), None)
         if not pw:
             raise BridgeError("Placing panel is not available")
+        if page is not None:
+            pm = self.property(pw["address"], "placeManager").get("value")
+            if isinstance(pm, str) and pm.startswith("0x"):
+                self.set_property(pm, "currentPage", int(page))
+                time.sleep(0.25)
         return pw
 
     @staticmethod
@@ -1604,7 +1675,7 @@ class PWSBridge:
         selected = [m for m in props if m.get("selected")]
         if not selected:
             raise BridgeError("no selected model to scale")
-        pw = self._ensure_placing_panel()
+        pw = self._ensure_placing_panel(3)
         pm = self.property(pw["address"], "placeManager").get("value")
         self.set_property(pm, "currentPage", 3)
         time.sleep(0.3)
@@ -1698,8 +1769,8 @@ class PWSBridge:
         It did not produce a valid Punch and is retained only for diagnostics."""
         perf = self.find_node("Perforation::PerforationParas")
         if not perf:
-            self.click_button("Hollow/Punch")
-            time.sleep(0.8)
+            self._switch_left_panel("hollow")
+            time.sleep(0.6)
             perf = self.find_node("Perforation::PerforationParas")
         if not perf:
             raise BridgeError("PerforationParas is not available")
@@ -1995,16 +2066,29 @@ class PWSBridge:
         return {"label": text, "button": btn, "bridge_result": res}
 
     def layout(self) -> dict[str, Any]:
-        """Arrange all objects with PWS's Placing > Layout All button.
-        The panel is opened with its internal QML clicked signal when needed."""
-        opened = False
-        if not self.find_button("Layout All"):
-            self.click_button("Placing")
-            opened = True
-            time.sleep(0.8)
-        res = self.click_button("Layout All")
-        time.sleep(0.5)
-        return {"panel_opened": opened, "layout": res, "models": self.models()}
+        """Arrange all objects through Placing > Layout (QmlLayout.layoutAll).
+
+        PWS 4.3.0 has ~12k QObjects. Looking a button up by its label scans every
+        CusLabel/CusToolTipArea through the pipe and takes tens of seconds. Open
+        the Placing panel through PlaceManager.currentPage=4 and call the
+        QmlLayout invokable directly instead.
+        """
+        started = time.time()
+        opened = self.find_node("PlaceWindow") is None
+        self._ensure_placing_panel(4)
+        lw = self.find_node("LayoutModelWindow")
+        if not lw:
+            time.sleep(0.4)
+            lw = self.find_node("LayoutModelWindow")
+        if not lw:
+            raise BridgeError("LayoutModelWindow is not present")
+        ql = self.property(lw["address"], "qmlLayout").get("value")
+        if not (isinstance(ql, str) and ql.startswith("0x")):
+            raise BridgeError("QmlLayout pointer is not available")
+        res = self.call_address(ql, "layoutAll")
+        return {"panel_opened": opened, "backend": "QmlLayout.layoutAll",
+                "layout": res, "elapsed_ms": round((time.time() - started) * 1000),
+                "models": self.models()}
 
     def rotate(self, x: float = 0.0, y: float = 0.0, z: float = 0.0) -> dict[str, Any]:
         """Rotate the current selection with PWS's own QmlRotate field handlers.
@@ -2013,18 +2097,12 @@ class PWSBridge:
         apply a relative rotation per call. The transform window must be active:
         PlaceManager.currentPage = 1. Selection is left to the caller, as with the old tool.
         """
-        pw = self.find_node("PlaceWindow")
-        if not pw:
-            raise BridgeError("PlaceWindow is not present")
+        pw = self._ensure_placing_panel(1)
         pm = self.property(pw["address"], "placeManager").get("value")
         if not (isinstance(pm, str) and pm.startswith("0x")):
             raise BridgeError("PlaceManager pointer is not available")
         self.set_property(pm, "currentPage", 1)
         rw = self.find_node("RotateModelWindow")
-        if not rw:
-            self.click_button("Placing")
-            time.sleep(0.8)
-            rw = self.find_node("RotateModelWindow")
         if not rw:
             raise BridgeError("RotateModelWindow is not present")
         qr = self.property(rw["address"], "qmlRotate").get("value")

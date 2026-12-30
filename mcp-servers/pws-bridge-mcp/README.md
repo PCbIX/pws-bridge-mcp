@@ -22,16 +22,16 @@ the in-process QObject bridge is the control channel.
 | `pw_geometry` | per-model OSG geometry: world bounds, parts, vertex/triangle counts, vertices/triangles and optional face normals; transform from `osg_model_transform+0xf0`; verified on solid and pre-hollowed STL |
 | `pw_open` | `ImportFilesDialog.importModelFiles(QVariant(QStringList))` |
 | `pw_clear_scene` | `ModelListDataModel.onSelectModelAll(true)` + `command_manager.command_delete_selected_model()` |
-| `pw_delete` | leaves the active tool via `Edit`, selects one model by id or exact name, runs `command_delete_selected_model`; verified 2→1 without changing the remaining mesh |
+| `pw_delete` | leaves the active tool via direct `LeftPanelManager.switchEditPage`, selects one model by id or exact name, runs `command_delete_selected_model`; verified 2→1 without changing the remaining mesh |
 | `pw_select` | `ModelListDataModel.onSelectModelOnly(id)` / `onSelectModelAll(bool)` |
-| `pw_layout` | Placing > Layout All via internal QML button signal (`TASK_LAYOUT_MESHES` verified) |
-| `pw_rotate` | Placing > RotateModelWindow.qmlRotate.rotateX/Y/Z after `PlaceManager.currentPage=1` |
-| `pw_scale` | Placing > QmlScale; accepts per-axis multipliers, converts them to QmlScale's absolute target sizes (`scaleX/Y/Z`), returns dimensions before/after; verified with inverse restore |
+| `pw_layout` | direct `LayoutModelWindow.qmlLayout.layoutAll()` after `PlaceManager.currentPage=4` and `LeftPanelManager.switchPlacingPage`; verified on two models: ~1.4 s internal instead of ~1 min spent scanning QML labels |
+| `pw_rotate` | Placing opened through `LeftPanelManager.switchPlacingPage`; direct `PlaceManager.qmlRotate.rotateX/Y/Z` |
+| `pw_scale` | Placing opened through `LeftPanelManager.switchPlacingPage`; direct QmlScale absolute target sizes (`scaleX/Y/Z`), returns dimensions before/after; verified with inverse restore |
 | `pw_mirror` | RightClickMenuSubMirror/QmlMirror `x/y/z` toggles; verified that `xMirror` actually changes vertex coordinates |
 | `pw_orient` | `orient.py` + bridge model import |
 | `pw_prepare` | orient → load → repair → support → layout (verified end-to-end, 180 s on asymmetric.stl) |
-| `pw_hollow` | Hollow/Punch panel: sets `Wall Thickness/Accuracy/Cell Size/Structure Radius` spinboxes, native `lattice_structure` (`HollowPunchingWindow.latticeStructure`: 0=BCC default, 1=FCC, 2=None), presses Apply/Update, verifies `TASK_HOLLOW_MESH` in the log. Defaults: BCC, CS=10.0 mm, SR=1.0 mm. |
-| `pw_punch` | parametric Punch from a world-space surface point + outward normal + D1/D2/L1/L2/Keep; optional `model_id` for multi-model plates; validates the point against the target mesh; native `GizmoController::perforate()`, no mouse. Verified on solid `asymmetric.stl` (`keep=True` and `keep=False`), on pre-hollowed `asymmetric.hollow.stl`, on two solid models (only the target changed), and on PWS-Hollow with both BCC (`lattice_structure=0`, wall 1.5 mm, L2=1.5) and a clean shell (`lattice_structure=2`, L2=2.0). See recipe below. |
+| `pw_hollow` | Hollow/Punch panel opened through `LeftPanelManager.switchHollowPage`; direct spinbox properties and native `lattice_structure` (`HollowPunchingWindow.latticeStructure`: 0=BCC default, 1=FCC, 2=None); Apply/Update emits the panel signal, then verifies `TASK_HOLLOW_MESH` in the log. Defaults: BCC, CS=10.0 mm, SR=1.0 mm. |
+| `pw_punch` | parametric Punch from a world-space surface point + outward normal + D1/D2/L1/L2/Keep; optional `model_id` for multi-model plates; validates the point against the target mesh; native `GizmoController::perforate()`, no mouse. Panel opened through `LeftPanelManager.switchHollowPage`. Verified on solid `asymmetric.stl` (`keep=True` and `keep=False`), on pre-hollowed `asymmetric.hollow.stl`, on two solid models (only the target changed), and on PWS-Hollow with both BCC (`lattice_structure=0`, wall 1.5 mm, L2=1.5) and a clean shell (`lattice_structure=2`, L2=2.0). See recipe below. |
 | `pw_repair` | `AppGlobal.fixModelByIds(QList<int>)` |
 | `pw_support` | `QmlSupport.genAutoSupport`; `script` applies factory `Light/Medium/Heavy` (70 fields from support_config.json), `support_angle` writes `SupportAnchors.criticalAngle.currentValue`, `platform_only` sets `autoSupportType` |
 | `pw_printer`, `pw_resins`, `pw_resin` | printer profile and factory resin data |
@@ -43,6 +43,7 @@ the in-process QObject bridge is the control channel.
 | `pw_screenshot` | **camera snapshot** from `PhotonFrameBufferObject.modelPrevImage`/`prevSceneImage` QImage (800x600 plate render), not desktop screenshot |
 | `pw_recovery` | controls the in-app Scene File modal after an unexpected exit (`status`/`restore`/`cancel`); `restore` also auto-passes the following Open Scene dialog with Discard |
 | `pw_open_scene` | controls the Open Scene printer-configuration dialog (`status`/`discard`/`add` + OK) |
+| `pw_slice`, `pw_save_slice` | `QmlSlice.ClickSliceButton` direct call with a Slice Plate button fallback (compatibility); native Save to Disk dialog for the output file |
 | `pw_check_slice` | UVtools |
 
 Verified on `tests/models/asymmetric.stl`: import returned `{id, name, address,

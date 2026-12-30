@@ -162,14 +162,18 @@ pw_punch(point_x, point_y, point_z,
 ## 5. Поддержки / layout / orient / repair
 
 - [ ] Предусловия соответствующего инструмента (одна модель/выбор/параметры).
-- [ ] Панель нужного инструмента активна, если GUI-действие.
+- [ ] Панель нужного инструмента активна: открывать через
+      `LeftPanelManager.switchPlacingPage/switchEditPage/switchHollowPage`, а не
+      через медленный поиск кнопки по подписи. Layout — прямой
+      `QmlLayout.layoutAll()` (проверено: ~1.4 с на двух моделях).
 - [ ] После — проверить модели/лог; для slice — `pw_check_slice`/UVtools.
 
 ## 6. Слайс
 
 - [ ] Модель подготовлена; support/hollow завершены.
 - [ ] Нет открытых модалок (`pw_events`/`pw_status`).
-- [ ] Нажать штатную `Slice Plate`; ждать `LayerImageService: updated slicer`.
+- [ ] Запустить `QmlSlice.ClickSliceButton` (fallback — кнопка `Slice Plate`);
+      ждать `LayerImageService: updated slicer`.
 - [ ] Проверить файл (`pw_check_slice`, UVtools), не считать флаг `bSlicefile`
       доказательством.
 
