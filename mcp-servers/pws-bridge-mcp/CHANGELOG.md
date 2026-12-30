@@ -2,6 +2,22 @@
 
 Все даты по локальному времени Windows (Europe/Moscow), 2026-12-28/29.
 
+## Раунд 98 — 2026-12-30 (закрытие оставшихся замечаний ревью)
+
+- `pw_hollow`: progress bar больше не считается доказательством завершения;
+  `completion_verified=true` только по `TASK_HOLLOW_MESH` или реальному
+  изменению и стабилизации геометрии.
+- `pw_punch`: успех требует положительного подтверждения — новой модели при
+  `keep=True` либо изменения геометрии/лога при `keep=False`; native
+  `perforate_result.ok` сам по себе не даёт success. `timeout_s` используется
+  полностью (без ограничения 15 с), опрос модели/геометрии — не чаще раза в
+  секунду.
+- Весь MCP-вызов теперь удерживает operation-mutex: `pw_open`,
+  `clear_scene/delete/select/layout/rotate/scale/mirror/repair/support`,
+  `slice/screenshot/save_slice`, `orient/prepare/hollow/punch` обёрнуты
+  `_serialized_tool` в server.py, поэтому составные операции атомарны между
+  процессами.
+
 ## Раунд 97 — 2026-12-30 (Hollow ждёт завершения, Punch success)
 
 - `pw_hollow` больше не возвращается через 4–5 секунд с «подожди»:

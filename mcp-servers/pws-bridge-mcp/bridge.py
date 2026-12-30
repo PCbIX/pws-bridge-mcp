@@ -75,6 +75,11 @@ _REQUEST_MUTEX = _NamedMutex("Local\\pws_bridge_probe_request_v1")
 _OPERATION_MUTEX = _NamedMutex("Local\\pws_bridge_probe_operation_v1", 3600000)
 
 
+def operation_guard():
+    """Return a reentrant cross-process guard for one whole MCP operation."""
+    return _NamedMutex("Local\\pws_bridge_probe_operation_v1", 3600000)
+
+
 def _serialized(fn):
     """Serialize a whole high-level PWS operation across MCP processes."""
     @functools.wraps(fn)
@@ -1211,9 +1216,6 @@ class PWSBridge:
                     (selected_id is None or before_geom is None)):
                 break
             time.sleep(1.0)
-        if progress_seen and evidence is None:
-            evidence = "progress_bar_completed"
-            completed = True
         out = {"fields_before": before, "fields_after": after,
                "set_results": attempts, "clicked": clicked,
                "lattice_structure_before": lattice_before,
@@ -1988,6 +1990,11 @@ class PWSBridge:
                         "<3f", self._read_mem(hole_params + 0x74, 12)))
             before = self.model_list()
             before_ids = {m.get("id") for m in before}
+            try:
+                g0 = self.geometry(int(model["id"]), include_mesh=False)
+                before_geom = (g0.get("vertex_count"), g0.get("triangle_count"))
+            except BridgeError:
+                before_geom = None
             log = self._slice_log()
             offset = log.stat().st_size if log else 0
         except Exception as exc:
@@ -2004,28 +2011,40 @@ class PWSBridge:
             "callthis %d %d" % (base + 0x4ef340, gz))
 
         lines: list[str] = []
-        # Do not hammer PWS with model-list GUI calls while its native
-        # perforation worker is replacing the mesh; that can race the scene.
-        # Give the worker time, then check at most once per second (keep=True
-        # needs to see the new *_keepN model).
+        geom_changed = False
+        last_sig = None
+        # Wait up to the requested timeout, but poll sparingly so the native
+        # perforation worker is not raced. Positive evidence is required:
+        # a new model for keep=True, or changed geometry for keep=False.
         time.sleep(1.5)
-        if keep:
-            deadline = time.time() + min(max(1.0, float(timeout_s)), 15.0)
-            next_check = 0.0
-            while time.time() < deadline:
-                tail = self._log_tail(log, offset) if log else ""
-                lines = [line for line in tail.splitlines()
-                         if "onModelPerforated" in line or
-                         "onPerforationError" in line]
-                if lines:
-                    break
-                if time.time() >= next_check:
+        deadline = time.time() + max(1.0, float(timeout_s))
+        next_check = 0.0
+        while time.time() < deadline:
+            tail = self._log_tail(log, offset) if log else ""
+            lines = [line for line in tail.splitlines()
+                     if "onModelPerforated" in line or
+                     "onPerforationError" in line]
+            if lines:
+                break
+            if time.time() >= next_check:
+                if keep:
                     if len(self.model_list()) != len(before):
                         break
-                    next_check = time.time() + 1.0
-                time.sleep(0.2)
-        else:
-            time.sleep(1.0)
+                elif before_geom is not None:
+                    try:
+                        g1 = self.geometry(int(model["id"]), include_mesh=False)
+                        sig = (g1.get("vertex_count"), g1.get("triangle_count"))
+                    except BridgeError:
+                        sig = None
+                    if sig is not None and sig != before_geom:
+                        if last_sig == sig:
+                            geom_changed = True
+                            break
+                        last_sig = sig
+                    else:
+                        last_sig = None
+                next_check = time.time() + 1.0
+            time.sleep(0.2)
         # Let both completion and error callbacks flush before judging.
         time.sleep(0.5)
         tail = self._log_tail(log, offset) if log else ""
@@ -2050,14 +2069,14 @@ class PWSBridge:
             progress = {"present": False, "visible": False}
 
         native_ok = bool(perforate_result.get("ok") and perforate_result.get("result"))
-        # PWS may not flush application_Log.log in a fresh process; model
-        # creation (keep=True) or the native perforate result is stronger
-        # evidence than the missing `onModelPerforated` line.
+        positive = bool(new_models) if keep else (geom_changed or completed)
         success = (native_ok and not error and not dialog_title and
-                   not dialog_desc and (bool(new_models) if keep else True) and
+                   not dialog_desc and positive and
                    not progress.get("visible", False))
         return {
             "success": success,
+            "completed": completed,
+            "geometry_changed": geom_changed,
             "model_id": int(model["id"]),
             "model_name": model["name"],
             "surface": surface,

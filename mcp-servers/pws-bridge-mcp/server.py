@@ -11,6 +11,7 @@ import os
 import sys
 import subprocess
 import time
+import functools
 from pathlib import Path
 
 import trimesh
@@ -25,13 +26,22 @@ import orient  # noqa: E402
 import printer_profile  # noqa: E402
 import resins  # noqa: E402
 import uvcheck  # noqa: E402
-from bridge import BridgeError, bridge, probe  # noqa: E402
+from bridge import BridgeError, bridge, operation_guard, probe  # noqa: E402
 
 mcp = FastMCP("pws-bridge-mcp")
 
 
 def _json(value) -> str:
     return json.dumps(value, indent=1, ensure_ascii=False)
+
+
+def _serialized_tool(fn):
+    """Keep an entire composite MCP tool atomic across MCP processes."""
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with operation_guard():
+            return fn(*args, **kwargs)
+    return wrapper
 
 
 PWS_EXE = os.environ.get(
@@ -216,6 +226,7 @@ def pw_controls() -> str:
 
 
 @mcp.tool()
+@_serialized_tool
 def pw_open(paths: list[str], clear_scene: bool = False) -> str:
     """Load model files through PWS's internal import path. clear_scene deletes every model
     already on the plate first. Returns the structured model list, not a screenshot."""
@@ -233,6 +244,7 @@ def pw_open(paths: list[str], clear_scene: bool = False) -> str:
 
 
 @mcp.tool()
+@_serialized_tool
 def pw_clear_scene() -> str:
     """Delete every model from the plate through ModelListDataModel/internal command manager."""
     left = bridge().clear_scene()
@@ -240,18 +252,21 @@ def pw_clear_scene() -> str:
 
 
 @mcp.tool()
+@_serialized_tool
 def pw_delete(target: str) -> str:
     """Delete one model by numeric id or exact name; other models remain on the plate."""
     return _json(bridge().delete_model(target))
 
 
 @mcp.tool()
+@_serialized_tool
 def pw_select(name: str = "all") -> str:
     """Select a model by its Object List name, numeric id, or 'all'."""
     return _json(bridge().select(name))
 
 
 @mcp.tool()
+@_serialized_tool
 def pw_layout() -> str:
     """Auto-arrange all objects on the plate (Placing > Layout All) through the live PWS
     bridge. Opens the Placing panel internally if needed; no mouse or screenshot."""
@@ -259,6 +274,7 @@ def pw_layout() -> str:
 
 
 @mcp.tool()
+@_serialized_tool
 def pw_rotate(x: float = 0.0, y: float = 0.0, z: float = 0.0) -> str:
     """Rotate the current PWS selection around X, Y and Z using the app's own Placing >
     Rotate field handlers. Each call applies its angle relative to the present orientation
@@ -267,6 +283,7 @@ def pw_rotate(x: float = 0.0, y: float = 0.0, z: float = 0.0) -> str:
 
 
 @mcp.tool()
+@_serialized_tool
 def pw_scale(factor_x: float = 1.0, factor_y: float = 1.0,
              factor_z: float = 1.0, model_id: int = None) -> str:
     """Scale selected model(s) by positive multipliers on X, Y and Z.
@@ -278,12 +295,14 @@ def pw_scale(factor_x: float = 1.0, factor_y: float = 1.0,
 
 
 @mcp.tool()
+@_serialized_tool
 def pw_mirror(axis: str, enabled: bool = True) -> str:
     """Mirror selected model(s) on x/y/z using PWS's own QmlMirror action."""
     return _json(bridge().mirror(axis, enabled))
 
 
 @mcp.tool()
+@_serialized_tool
 def pw_repair() -> str:
     """Run PWS's internal repair (fixModelByIds) for every model on the plate and return the
     models with their status/support properties."""
@@ -296,6 +315,7 @@ def pw_repair() -> str:
 
 
 @mcp.tool()
+@_serialized_tool
 def pw_support(script: str = "", support_angle: float = None, platform_only: bool = False,
                remove_existing: bool = True) -> str:
     """Generate automatic supports through QmlSupport.genAutoSupport.
@@ -384,6 +404,7 @@ def pw_print_settings() -> str:
 
 
 @mcp.tool()
+@_serialized_tool
 def pw_slice(timeout_s: int = 900) -> str:
     """Run PWS's own Slice Plate action through the bridge and wait for the slicer to
     publish its result in the PWS application log. No screenshot or mouse input."""
@@ -391,6 +412,7 @@ def pw_slice(timeout_s: int = 900) -> str:
 
 
 @mcp.tool()
+@_serialized_tool
 def pw_screenshot(path: str = "", ensure_slice: bool = True,
                   method: str = "modelPrevImage") -> str:
     """Camera snapshot of the PWS plate for the model (not a desktop screenshot).
@@ -401,6 +423,7 @@ def pw_screenshot(path: str = "", ensure_slice: bool = True,
 
 
 @mcp.tool()
+@_serialized_tool
 def pw_save_slice(path: str, overwrite: bool = False, timeout_s: int = 600) -> str:
     """Save the current sliced plate to `path` using PWS's own Save to Disk dialog.
     The native dialog's path field is filled by Win32 messages (no mouse/screenshot)."""
@@ -417,6 +440,7 @@ def pw_check_slice(path: str, raft_mm: float = 1.0, cup_warn_mm3: float = 5.0,
 
 
 @mcp.tool()
+@_serialized_tool
 def pw_orient(paths: list[str], protect: dict = None, overhang_deg: float = 30.0,
               load: bool = True, clear_scene: bool = True) -> str:
     """Compute and bake a resin-print orientation into <name>_oriented.stl, optionally loading the
@@ -451,6 +475,7 @@ def pw_orient(paths: list[str], protect: dict = None, overhang_deg: float = 30.0
 
 
 @mcp.tool()
+@_serialized_tool
 def pw_prepare(paths: list[str], protect: dict = None, overhang_deg: float = 30.0,
                script: str = "", platform_only: bool = False) -> str:
     """Whole preparation pipeline: orient each file, load onto a cleared plate, repair,
@@ -465,6 +490,7 @@ def pw_prepare(paths: list[str], protect: dict = None, overhang_deg: float = 30.
 
 
 @mcp.tool()
+@_serialized_tool
 def pw_hollow(wall_thickness_mm: float = None, accuracy_mm: float = None,
               cell_size_mm: float = 10.0, structure_radius_mm: float = 1.0,
               lattice_structure: int = 0, filter_type: int = 0,
@@ -488,6 +514,7 @@ def pw_hollow(wall_thickness_mm: float = None, accuracy_mm: float = None,
 
 
 @mcp.tool()
+@_serialized_tool
 def pw_punch(point_x: float, point_y: float, point_z: float,
              normal_x: float = 0.0, normal_y: float = 0.0,
              normal_z: float = 1.0, d1: float = 4.0, d2: float = 2.0,
