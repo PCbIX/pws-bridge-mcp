@@ -72,7 +72,7 @@ class _NamedMutex:
 
 
 _REQUEST_MUTEX = _NamedMutex("Local\\pws_bridge_probe_request_v1")
-_OPERATION_MUTEX = _NamedMutex("Local\\pws_bridge_probe_operation_v1", 120000)
+_OPERATION_MUTEX = _NamedMutex("Local\\pws_bridge_probe_operation_v1", 3600000)
 
 
 def _serialized(fn):
@@ -268,6 +268,9 @@ class PWSBridge:
         slicer publishes LayerImageService: updated slicer in application_Log.log."""
         log = self._slice_log()
         before = log.stat().st_size if log else 0
+        before_models = self.model_list()
+        before_signatures = {(m.get("id"), m.get("name"), m.get("address"))
+                             for m in before_models}
         try:
             qs = self._qml_slice()
             nodes = self.request("tree").get("nodes", [])
@@ -285,8 +288,6 @@ class PWSBridge:
             # invokable through the generic call path.
             clicked = self.click_button("Slice Plate")
             clicked["direct_error"] = str(exc)
-        before_models = self.model_list()
-        before_ids = {m.get("id") for m in before_models}
         model_changed = False
         prompt = None
         prompt_handled = False
@@ -312,8 +313,9 @@ class PWSBridge:
                     prompt_handled = True
                     self.call_address(prompt["address"], "ok")
             after_models = self.model_list()
-            after_ids = {m.get("id") for m in after_models}
-            if after_ids and after_ids != before_ids:
+            after_signatures = {(m.get("id"), m.get("name"), m.get("address"))
+                                for m in after_models}
+            if after_models and after_signatures != before_signatures:
                 model_changed = True
                 evidence = "slice_model_replaced"
                 break
@@ -1077,6 +1079,8 @@ class PWSBridge:
                 ", ".join(missing_controls))
         if filter_type is not None and (filter_before is None or filter_after is None):
             raise BridgeError("Hollow Filter Type control not found or not readable")
+        if filter_type is not None and filter_group is None:
+            raise BridgeError("Hollow Filter Type option group not found")
         for lab, value in wanted.items():
             if value is None or lab not in after:
                 continue
@@ -1084,7 +1088,8 @@ class PWSBridge:
                 got = float(str(after[lab]).replace(",", "."))
                 expected = float(value)
             except (TypeError, ValueError):
-                continue
+                raise BridgeError(
+                    "Hollow read-back for %s is not numeric: %r" % (lab, after[lab]))
             if abs(got - expected) > 0.051:
                 raise BridgeError(
                     "Hollow read-back mismatch for %s: requested %s, got %s" %
@@ -1098,7 +1103,21 @@ class PWSBridge:
             except (TypeError, ValueError):
                 raise BridgeError("Hollow Filter Type read-back is not numeric: %s" %
                                   filter_after)
-        if lattice_structure is not None and lattice_after is not None:
+        if max_cavity_number is not None:
+            if "Max Cavity Number" not in after:
+                raise BridgeError("Hollow Max Cavity Number read-back is missing")
+            try:
+                cavity_got = float(str(after["Max Cavity Number"]).replace(",", "."))
+            except (TypeError, ValueError):
+                raise BridgeError("Hollow Max Cavity Number read-back is not numeric: %r" %
+                                  after.get("Max Cavity Number"))
+            if abs(cavity_got - float(max_cavity_number)) > 0.01:
+                raise BridgeError(
+                    "Hollow Max Cavity Number read-back mismatch: requested %s, got %s" %
+                    (max_cavity_number, cavity_got))
+        if lattice_structure is not None:
+            if lattice_after is None:
+                raise BridgeError("Hollow latticeStructure read-back is missing")
             if int(lattice_after) != int(lattice_structure):
                 raise BridgeError(
                     "Hollow latticeStructure read-back mismatch: requested %s, got %s" %
@@ -2557,11 +2576,12 @@ class PWSBridge:
     @_serialized
     def snapshot(self, out_path: str) -> dict[str, Any]:
         # Kept for compatibility with the exploratory tool.
-        pipe = self._connect()
-        try:
-            return probe.snapshot(pipe, out_path)
-        finally:
-            self.close()
+        with _REQUEST_MUTEX:
+            pipe = self._connect()
+            try:
+                return probe.snapshot(pipe, out_path)
+            finally:
+                self.close()
 
 
 _bridge: PWSBridge | None = None
