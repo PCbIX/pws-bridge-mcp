@@ -42,6 +42,13 @@
 - [ ] Вкладка/секция **Hollow** активна (не Punch).
 - [ ] Одна выбранная модель.
 - [ ] Параметры: wall thickness, accuracy, cell size, structure radius.
+- [ ] Для обычного BCC-Hollow не передавать `lattice_structure=2` (это None,
+      оболочка без решётки). Дефолты: `lattice_structure=0` (BCC), CS=10.0,
+      SR=1.0, `filter_type=0` (Number), `max_cavity_number=50`.
+- [ ] После вызова проверить read-back `fields_after`, `hollow_filterType_after`,
+      `hollow_maxCavityNum_after` и геометрию через `pw_geometry`; лог PWS в
+      новом процессе может не сбрасываться, `log_evidence=null` не означает
+      отсутствие Hollow.
 - [ ] После вызова ждать завершение `TASK_HOLLOW_MESH` в логе; проверить
       фактическое поле/геометрию, а не только возврат вызова.
 - [ ] Для BCC-моделей (режим по умолчанию, `lattice_structure=0`, CS=10.0,
@@ -72,6 +79,9 @@
       и лежит на поверхности целевой модели; нормаль направлена наружу.
       Проверка идёт по `pw_geometry`/треугольникам; точка дальше 0.75 мм от
       поверхности отклоняется до запуска worker.
+- [ ] Мост дополнительно проверяет локальную толщину стенки вдоль `-normal`;
+      если она меньше `L2`, Punch отклоняется до native preview. Не обходить
+      эту проверку и не повторять Punch после `PWS did not create preview`.
 - [ ] Нет видимого `GlobalProgressBar` от предыдущей операции: `pw_punch` ждёт
       его скрытия до заданного `timeout_s`, затем работает.
 - [ ] Не использовать мышь/UI-клик/Pick для получения результата Punch.

@@ -2,6 +2,15 @@
 
 Все даты по локальному времени Windows (Europe/Moscow), 2026-12-28/29.
 
+## Раунд 93 — 2026-12-30 (документация для агентов)
+
+- Скилл `pws-bridge-mcp` дополнен: `filter_type=0` (Number) и
+  `max_cavity_number=50` в сигнатуре и правилах, запрет случайного
+  `lattice_structure=2`, read-back полей Hollow, `progress`/
+  `completion_verified`, проверка локальной толщины стенки перед Punch и
+  запрет обходить guard/повторять Punch после ошибки preview.
+- `PWS-ACTION-REQUIREMENTS.md` дополнен теми же правилами.
+
 ## Раунд 92 — 2026-12-30 (Filter Type и Max Cavity Number)
 
 - В `pw_hollow`/`bridge.hollow` добавлены параметры `filter_type` (по
