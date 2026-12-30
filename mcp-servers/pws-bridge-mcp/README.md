@@ -67,10 +67,18 @@ disables the lattice. The result carries a warning in that case.
 
 Before `pw_punch` arms the native preview, the bridge ray-casts from the point
 along `-normal` and verifies the local shell thickness is at least `L2` (with a
-small tolerance). A thin/edge point is rejected before touching PWS. If PWS
+0.05 mm reserve: thickness must be >= L2+0.05). A thin/edge point is rejected
+before touching PWS. If PWS
 still returns no preview, the bridge clears the GizmoController tool flags
 before raising instead of leaving a half-armed Punch that could destabilize
 the next call.
+
+Tested on a BCC-hollowed Cover (local shell ~1.49 mm): L2=1.5 is rejected by
+the bridge before preview; L2=1.4 is rejected safely by PWS with
+`Shell is too deep`; L2=1.3 can still return `Shell is too deep` while PWS
+changes mesh topology without creating a valid hole. Always verify
+`success:true` and inspect `pw_geometry` after every Punch; do not retry a
+failed preview blindly.
 
 ## Not ported by design
 

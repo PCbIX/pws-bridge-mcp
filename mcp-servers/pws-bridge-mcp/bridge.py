@@ -871,6 +871,49 @@ class PWSBridge:
             except BridgeError:
                 return ""
 
+        def descends_from(n, ancestor_id):
+            cur = n.get("id", -1)
+            for _ in range(20):
+                if cur == ancestor_id:
+                    return True
+                cur = by_id.get(cur, {}).get("parent", -1)
+            return False
+
+        # Filter Type is a QQuickRectangle option group with currentIndex
+        # (0=Number, 1=Volume, 2=None), not the root's hollow_filterType alias
+        # in this PWS build. Locate the group by its Number/Volume option rows.
+        filter_group = None
+        if filter_type is not None:
+            for n in nodes:
+                if not under(n) or "Rectangle" not in n.get("class", ""):
+                    continue
+                try:
+                    self.property(n["address"], "currentIndex")
+                except BridgeError:
+                    continue
+                texts = set()
+                for d in nodes:
+                    if not d.get("class", "").startswith(("CusToolTipArea_", "CusLabel_")):
+                        continue
+                    if descends_from(d, n["id"]):
+                        t = text_of(d)
+                        if t:
+                            texts.add(t)
+                if "Number" in texts and "Volume" in texts:
+                    filter_group = n
+                    break
+            if filter_group:
+                try:
+                    filter_before = self.property(
+                        filter_group["address"], "currentIndex").get("value")
+                    self.set_property(
+                        filter_group["address"], "currentIndex", int(filter_type))
+                    time.sleep(0.1)
+                    filter_after = self.property(
+                        filter_group["address"], "currentIndex").get("value")
+                except BridgeError:
+                    filter_before = filter_after = None
+
         labels = ("Wall Thickness(mm)", "Accuracy(mm)", "Cell Size(mm)",
                   "Structure Radius(mm)", "Max Cavity Number")
         wanted = {"Wall Thickness(mm)": wall_thickness_mm,
@@ -917,6 +960,31 @@ class PWSBridge:
             for lab, spin in zip(label_children, spin_children):
                 if lab in wanted:
                     spin_map[lab] = spin
+        # Max Cavity Number is in a ColumnLayout rather than the GridLayout
+        # used by wall thickness: find the nearest layout ancestor that owns
+        # a Spinbox_Enter descendant.
+        if "Max Cavity Number" not in spin_map:
+            for n in nodes:
+                if not under(n) or not n.get("class", "").startswith("CusToolTipArea_"):
+                    continue
+                if text_of(n) != "Max Cavity Number":
+                    continue
+                cur = n
+                for _ in range(14):
+                    cur = by_id.get(cur.get("parent", -1))
+                    if not cur:
+                        break
+                    if "Layout" not in cur.get("class", ""):
+                        continue
+                    candidates = [
+                        d for d in nodes
+                        if "Spinbox_Enter" in d.get("class", "")
+                        and descends_from(d, cur["id"])]
+                    if candidates:
+                        spin_map["Max Cavity Number"] = candidates[0]
+                        break
+                if "Max Cavity Number" in spin_map:
+                    break
         before, after, attempts = {}, {}, {}
         for lab, node in spin_map.items():
             before[lab] = self.property(node["address"], "realValue").get("value")
@@ -924,6 +992,9 @@ class PWSBridge:
                 attempts[lab] = self.set_property(node["address"], "realValue",
                                                   float(wanted[lab]))
             after[lab] = self.property(node["address"], "realValue").get("value")
+        if "Max Cavity Number" in before:
+            max_cavity_before = before["Max Cavity Number"]
+            max_cavity_after = after["Max Cavity Number"]
         btn = None
         for n in nodes:
             if under(n) and n.get("class", "").startswith("CusToolTipArea_") and \
@@ -1549,11 +1620,14 @@ class PWSBridge:
                     nearest = t
             if nearest is not None:
                 result["local_thickness_mm"] = round(nearest, 4)
-                if nearest + 0.05 < float(min_thickness_mm):
+                # Require a real margin below the local wall thickness. PWS
+                # 4.3.0 crashed when L2 equalled the measured 1.49 mm shell;
+                # a 0.05 mm reserve turns that into a safe early rejection.
+                if nearest < float(min_thickness_mm) + 0.05:
                     raise BridgeError(
-                        "local shell thickness %.3f mm is less than required groove "
-                        "depth L2=%.3f mm at this point; choose another point or "
-                        "reduce L2" % (nearest, float(min_thickness_mm)))
+                        "local shell thickness %.3f mm has insufficient margin for "
+                        "groove depth L2=%.3f mm (need >= L2+0.05); choose another "
+                        "point or reduce L2" % (nearest, float(min_thickness_mm)))
         return result
 
     def _progress_state(self) -> dict[str, Any]:
