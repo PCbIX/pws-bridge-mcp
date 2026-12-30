@@ -154,6 +154,56 @@ class PWSBridge:
                 time.sleep(0.6)
         raise BridgeError("PWS bridge unavailable")
 
+    def ensure_ready(self) -> list[str]:
+        """Dismiss stale modal dialogs before an MCP action touches PWS."""
+        actions: list[str] = []
+        try:
+            self._dismiss_failed_hole_dialog()
+        except BridgeError:
+            pass
+        repair = self.find_node("ModelRepairWindow")
+        if repair:
+            try:
+                visible = bool(self.request(
+                    "qvisible %s item" % repair["address"]).get("visible", False))
+            except BridgeError:
+                visible = False
+            if visible:
+                nodes = self.request("tree").get("nodes", [])
+                by_id = {n["id"]: n for n in nodes}
+
+                def under_repair(n):
+                    cur = n.get("id", -1)
+                    for _ in range(24):
+                        if cur == repair["id"]:
+                            return True
+                        cur = by_id.get(cur, {}).get("parent", -1)
+                    return False
+
+                for n in nodes:
+                    if not under_repair(n):
+                        continue
+                    if not n.get("class", "").startswith(("CusToolTipArea_", "CusLabel_")):
+                        continue
+                    try:
+                        label = self.property(n["address"], "text").get("value")
+                    except BridgeError:
+                        continue
+                    if label not in ("Cancel", "Отмена"):
+                        continue
+                    cur = n
+                    for _ in range(8):
+                        if "Button" in cur.get("class", "") or "Btn" in cur.get("class", ""):
+                            self.request("emit0 %d clicked" % int(cur["id"]))
+                            actions.append("repair_dialog_cancelled")
+                            time.sleep(0.35)
+                            break
+                        cur = by_id.get(cur.get("parent", -1))
+                        if not cur:
+                            break
+                    break
+        return actions
+
     def models(self) -> dict[str, Any]:
         return self.request("models")
 

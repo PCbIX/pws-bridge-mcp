@@ -65,6 +65,11 @@ def _serialized_tool(fn):
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
         with operation_guard():
+            try:
+                bridge().ensure_ready()
+            except Exception:
+                # The action itself will launch/attach PWS when needed.
+                pass
             return fn(*args, **kwargs)
     return wrapper
 
