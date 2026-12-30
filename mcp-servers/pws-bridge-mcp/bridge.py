@@ -189,14 +189,26 @@ class PWSBridge:
                         label = self.property(n["address"], "text").get("value")
                     except BridgeError:
                         continue
-                    if label not in ("Cancel", "Отмена"):
+                    if str(label).strip().lower() not in (
+                            "repair", "исправить", "восстановить"):
                         continue
                     cur = n
                     for _ in range(8):
                         if "Button" in cur.get("class", "") or "Btn" in cur.get("class", ""):
                             self.request("emit0 %d clicked" % int(cur["id"]))
-                            actions.append("repair_dialog_cancelled")
-                            time.sleep(0.35)
+                            actions.append("repair_dialog_repaired")
+                            # Wait for PWS to finish the modal repair action.
+                            deadline = time.time() + 15.0
+                            while time.time() < deadline:
+                                try:
+                                    still = bool(self.request(
+                                        "qvisible %s item" %
+                                        repair["address"]).get("visible", False))
+                                except BridgeError:
+                                    still = False
+                                if not still:
+                                    break
+                                time.sleep(0.3)
                             break
                         cur = by_id.get(cur.get("parent", -1))
                         if not cur:
@@ -2264,7 +2276,12 @@ class PWSBridge:
             pm = self.property(pw["address"], "placeManager").get("value")
             if isinstance(pm, str) and pm.startswith("0x"):
                 self.set_property(pm, "currentPage", int(page))
-                time.sleep(0.25)
+                # The QML subpage is created asynchronously after the first
+                # panel open; setting currentPage before it exists is lost and
+                # Layout All then runs with uninitialized parameters.
+                time.sleep(0.8)
+                self.set_property(pm, "currentPage", int(page))
+                time.sleep(0.8)
         return pw
 
     @staticmethod
@@ -2723,6 +2740,16 @@ class PWSBridge:
         started = time.time()
         opened = self.find_node("PlaceWindow") is None
         self._ensure_placing_panel(4)
+        if opened:
+            # Give the freshly loaded Layout page time to initialize before
+            # invoking its action; otherwise PWS packs with stale parameters.
+            time.sleep(1.5)
+            pw = self.find_node("PlaceWindow")
+            if pw:
+                pm = self.property(pw["address"], "placeManager").get("value")
+                if isinstance(pm, str) and pm.startswith("0x"):
+                    self.set_property(pm, "currentPage", 4)
+                    time.sleep(0.4)
         lw = self.find_node("LayoutModelWindow")
         if not lw:
             time.sleep(0.4)
