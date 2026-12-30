@@ -24,7 +24,7 @@ the in-process QObject bridge is the control channel.
 | `pw_clear_scene` | `ModelListDataModel.onSelectModelAll(true)` + `command_manager.command_delete_selected_model()` |
 | `pw_delete` | leaves the active tool via direct `LeftPanelManager.switchEditPage`, selects one model by id or exact name, runs `command_delete_selected_model`; verified 2→1 without changing the remaining mesh |
 | `pw_select` | `ModelListDataModel.onSelectModelOnly(id)` / `onSelectModelAll(bool)` |
-| `pw_layout` | direct `LayoutModelWindow.qmlLayout.layoutAll()` after `PlaceManager.currentPage=4` and `LeftPanelManager.switchPlacingPage`; verified on two models: ~1.4 s internal instead of ~1 min spent scanning QML labels |
+| `pw_layout` | direct `LayoutModelWindow.qmlLayout.layoutAll()` after `PlaceManager.currentPage=4`; polls PWS progress state until the Placing task settles. Verified on a clean two-model scene: Back X −135.598…4.098, Cover X +5.859…135.640, gap 1.76 mm. |
 | `pw_rotate` | Placing opened through `LeftPanelManager.switchPlacingPage`; direct `PlaceManager.qmlRotate.rotateX/Y/Z` |
 | `pw_scale` | Placing opened through `LeftPanelManager.switchPlacingPage`; direct QmlScale absolute target sizes (`scaleX/Y/Z`), returns dimensions before/after; verified with inverse restore |
 | `pw_mirror` | RightClickMenuSubMirror/QmlMirror `x/y/z` toggles; verified that `xMirror` actually changes vertex coordinates |

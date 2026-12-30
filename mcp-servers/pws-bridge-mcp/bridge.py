@@ -2341,12 +2341,11 @@ class PWSBridge:
         return {"label": text, "button": btn, "bridge_result": res}
 
     def layout(self) -> dict[str, Any]:
-        """Arrange all objects through Placing > Layout (QmlLayout.layoutAll).
+        """Arrange all objects through QmlLayout.layoutAll and wait for PWS.
 
-        PWS 4.3.0 has ~12k QObjects. Looking a button up by its label scans every
-        CusLabel/CusToolTipArea through the pipe and takes tens of seconds. Open
-        the Placing panel through PlaceManager.currentPage=4 and call the
-        QmlLayout invokable directly instead.
+        The generic call starts an asynchronous PWS task. Its progress bar
+        (processMsg 'Placing ...') is the authoritative state: returning before
+        it disappears leaves the caller looking at the old transforms.
         """
         started = time.time()
         opened = self.find_node("PlaceWindow") is None
@@ -2361,8 +2360,23 @@ class PWSBridge:
         if not (isinstance(ql, str) and ql.startswith("0x")):
             raise BridgeError("QmlLayout pointer is not available")
         res = self.call_address(ql, "layoutAll")
+        progress_seen = False
+        progress = {"present": False, "visible": False}
+        deadline = time.time() + 180.0
+        grace_until = time.time() + 5.0
+        while time.time() < deadline:
+            progress = self._progress_state()
+            if progress.get("visible"):
+                progress_seen = True
+            elif progress_seen:
+                break
+            elif time.time() > grace_until:
+                break
+            time.sleep(0.3)
         return {"panel_opened": opened, "backend": "QmlLayout.layoutAll",
-                "layout": res, "elapsed_ms": round((time.time() - started) * 1000),
+                "layout": res, "qml_layout": ql, "progress_seen": progress_seen,
+                "progress": progress,
+                "elapsed_ms": round((time.time() - started) * 1000),
                 "models": self.models()}
 
     def rotate(self, x: float = 0.0, y: float = 0.0, z: float = 0.0) -> dict[str, Any]:
