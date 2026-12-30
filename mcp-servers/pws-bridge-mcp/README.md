@@ -65,6 +65,13 @@ so the fallback scans a few labels instead of all ~650.
 Passing `lattice_structure=2` explicitly selects PWS's None/empty-shell mode and
 disables the lattice. The result carries a warning in that case.
 
+Before `pw_punch` arms the native preview, the bridge ray-casts from the point
+along `-normal` and verifies the local shell thickness is at least `L2` (with a
+small tolerance). A thin/edge point is rejected before touching PWS. If PWS
+still returns no preview, the bridge clears the GizmoController tool flags
+before raising instead of leaving a half-armed Punch that could destabilize
+the next call.
+
 ## Not ported by design
 
 Desktop UI automation is intentionally excluded: `pw_click`, `pw_keys` and desktop

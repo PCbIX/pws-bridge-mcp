@@ -1424,7 +1424,8 @@ class PWSBridge:
 
     def _validate_surface_point(self, point: list[float], normal: list[float],
                                 model_id: int | None,
-                                max_distance_mm: float = 0.75) -> dict[str, Any]:
+                                max_distance_mm: float = 0.75,
+                                min_thickness_mm: float | None = None) -> dict[str, Any]:
         """Validate that a Punch point lies on the selected model's surface."""
         model, transform = self._choose_model(model_id)
         modules = self.request("modules").get("modules", [])
@@ -1477,6 +1478,47 @@ class PWSBridge:
                 result["nearest_face_normal"] = [
                     round(nx / length, 6), round(ny / length, 6),
                     round(nz / length, 6)]
+        # PWS 4.3.0 can leave GizmoController in a bad state (and can crash
+        # shortly afterwards) when preview is asked to punch deeper than the
+        # local wall. Check the first surface behind the point along -normal
+        # before touching the native preview.
+        if min_thickness_mm is not None:
+            origin = [point[i] - 0.01 * normal[i] for i in range(3)]
+            direction = [-normal[0], -normal[1], -normal[2]]
+            nearest = None
+            ox, oy, oz = origin
+            dx, dy, dz = direction
+            for ia, ib, ic in tris:
+                ax, ay, az = verts[ia]
+                e1x, e1y, e1z = verts[ib][0] - ax, verts[ib][1] - ay, verts[ib][2] - az
+                e2x, e2y, e2z = verts[ic][0] - ax, verts[ic][1] - ay, verts[ic][2] - az
+                px = dy * e2z - dz * e2y
+                py = dz * e2x - dx * e2z
+                pz = dx * e2y - dy * e2x
+                det = e1x * px + e1y * py + e1z * pz
+                if abs(det) < 1e-12:
+                    continue
+                inv = 1.0 / det
+                tx, ty, tz = ox - ax, oy - ay, oz - az
+                u = (tx * px + ty * py + tz * pz) * inv
+                if u < -1e-6 or u > 1.0 + 1e-6:
+                    continue
+                qx = ty * e1z - tz * e1y
+                qy = tz * e1x - tx * e1z
+                qz = tx * e1y - ty * e1x
+                v = (dx * qx + dy * qy + dz * qz) * inv
+                if v < -1e-6 or u + v > 1.0 + 1e-6:
+                    continue
+                t = (e2x * qx + e2y * qy + e2z * qz) * inv
+                if t > 1e-3 and (nearest is None or t < nearest):
+                    nearest = t
+            if nearest is not None:
+                result["local_thickness_mm"] = round(nearest, 4)
+                if nearest + 0.05 < float(min_thickness_mm):
+                    raise BridgeError(
+                        "local shell thickness %.3f mm is less than required groove "
+                        "depth L2=%.3f mm at this point; choose another point or "
+                        "reduce L2" % (nearest, float(min_thickness_mm)))
         return result
 
     def _progress_state(self) -> dict[str, Any]:
@@ -1564,7 +1606,8 @@ class PWSBridge:
         self._dismiss_failed_hole_dialog()
 
         model, model_transform = self._choose_model(model_id)
-        surface = self._validate_surface_point(point, normal, int(model["id"]))
+        surface = self._validate_surface_point(
+            point, normal, int(model["id"]), min_thickness_mm=float(l2))
         self.select(str(model["id"]))
 
         win = self.find_node("HollowPunchingWindow")
@@ -1608,7 +1651,16 @@ class PWSBridge:
         time.sleep(0.3)
         preview = self._read_u64(gz + 0x190)
         if not preview:
-            raise BridgeError("PWS did not create the Punch preview/PerfParas")
+            # Do not leave the native tool thinking a preview/perforation is
+            # armed after a failed preview; this was followed by PWS exiting
+            # on the next Punch attempt.
+            try:
+                self._write_mem(gz + 0x188, b"\x00\x00\x00")
+            except BridgeError:
+                pass
+            raise BridgeError(
+                "PWS did not create the Punch preview/PerfParas; the point was "
+                "rejected before perforate (check local wall thickness and normal)")
         perfparas = self._read_u64(preview + 0x208)
         hole_params = 0
         hole_point = hole_axis2 = None
