@@ -52,11 +52,17 @@ def _state_snapshot() -> dict:
 
 
 def _json(value) -> str:
+    # _state_snapshot() is part of every response, so keep its several small
+    # QObject queries on one probe pipe instead of paying a reconnect each.
+    b = bridge()
     if isinstance(value, dict):
         value = dict(value)
-        value.setdefault("pws_state", _state_snapshot())
+        with b._request_batch():
+            value.setdefault("pws_state", _state_snapshot())
     else:
-        value = {"result": value, "pws_state": _state_snapshot()}
+        with b._request_batch():
+            state = _state_snapshot()
+        value = {"result": value, "pws_state": state}
     return json.dumps(value, indent=1, ensure_ascii=False)
 
 
@@ -65,11 +71,24 @@ def _serialized_tool(fn):
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
         with operation_guard():
-            try:
-                bridge().ensure_ready()
-            except Exception:
-                # The action itself will launch/attach PWS when needed.
-                pass
+            b = bridge()
+            # One persistent probe pipe covers ensure_ready, the tool body and
+            # the pws_state snapshot attached by _json().
+            with b._request_batch():
+                try:
+                    b.ensure_ready()
+                except Exception:
+                    # The action itself will launch/attach PWS when needed.
+                    pass
+                return fn(*args, **kwargs)
+    return wrapper
+
+
+def _batched_tool(fn):
+    """Batch all bridge requests of a read-only MCP tool into one pipe."""
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with bridge()._request_batch():
             return fn(*args, **kwargs)
     return wrapper
 
@@ -158,12 +177,14 @@ def _ensure_pws():
 
 
 @mcp.tool()
+@_batched_tool
 def pw_models() -> str:
     """Structured model list on the build plate: ids, names, addresses and selection row."""
     return _json(bridge().models())
 
 
 @mcp.tool()
+@_batched_tool
 def pw_geometry(model_id: int = None, include_mesh: bool = True,
                 include_normals: bool = False) -> str:
     """Read the current model geometry from the live PWS scene.
@@ -184,6 +205,7 @@ def pw_export_stl(path: str, model_id: int = None) -> str:
 
 
 @mcp.tool()
+@_batched_tool
 def pw_status() -> str:
     """Structured bridge status: running PWS pid and models currently on the plate."""
     b = bridge()
@@ -209,6 +231,7 @@ def pw_status() -> str:
 
 
 @mcp.tool()
+@_batched_tool
 def pw_recovery(action: str = "status") -> str:
     """Control the in-app Scene File prompt after an unexpected PWS exit.
     action=status reports the opened QML ConfirmDialog; restore/cancel presses its
@@ -217,6 +240,7 @@ def pw_recovery(action: str = "status") -> str:
 
 
 @mcp.tool()
+@_batched_tool
 def pw_open_scene(action: str = "status") -> str:
     """Control the PWS Open Scene printer-configuration dialog (Add to printer list /
     Discard + OK) through its internal QML signals; no mouse/screenshot."""
@@ -224,6 +248,7 @@ def pw_open_scene(action: str = "status") -> str:
 
 
 @mcp.tool()
+@_batched_tool
 def pw_events(limit: int = 80) -> str:
     """Recent PWS application events and currently blocking dialogs (not a screenshot)."""
     try:
@@ -235,6 +260,7 @@ def pw_events(limit: int = 80) -> str:
 
 
 @mcp.tool()
+@_batched_tool
 def pw_launch() -> str:
     """Launch PWS if needed, auto-pass known startup dialogs and report startup events."""
     b, started, events = _ensure_pws()
@@ -243,6 +269,7 @@ def pw_launch() -> str:
 
 
 @mcp.tool()
+@_batched_tool
 def pw_env() -> str:
     """Diagnostics for the live bridge: PWS pid, probe module, loaded modules, model count.
     No window is moved, clicked or screenshotted."""
@@ -252,6 +279,7 @@ def pw_env() -> str:
 
 
 @mcp.tool()
+@_batched_tool
 def pw_scan() -> str:
     """Structured bridge inventory: QObject count, class count, key controllers and the largest
     classes. This replaces the old UI-control scan."""
@@ -259,6 +287,7 @@ def pw_scan() -> str:
 
 
 @mcp.tool()
+@_batched_tool
 def pw_controls() -> str:
     """Structured map of the live internal PWS controllers (AppGlobal, ModelListDataModel,
     PlaceManager, QmlSupport, QmlRotate/QmlLayout windows, QmlSlice, PrintOptionsConfig).
@@ -267,6 +296,7 @@ def pw_controls() -> str:
 
 
 @mcp.tool()
+@_batched_tool
 def pw_meta(class_prefix: str) -> str:
     """Read QMetaObject properties and methods for the first QObject matching class_prefix."""
     return _json(bridge().meta_info(class_prefix))
@@ -429,6 +459,7 @@ def pw_resin(resin_id: str) -> str:
 
 
 @mcp.tool()
+@_batched_tool
 def pw_print_settings() -> str:
     """Structured print parameters for the active factory resin preset and configured printer.
     Source: installed PWS machine/resin profiles (not a screenshot of the panel)."""

@@ -2,6 +2,34 @@
 
 Все даты по локальному времени Windows (Europe/Moscow), 2026-12-28/29.
 
+## Раунд 107 — 2026-12-31 (аудит всех MCP-инструментов)
+
+- `_serialized_tool` теперь оборачивает в `_request_batch` весь вызов:
+  `ensure_ready`, тело инструмента и `pws_state`-снимок. `_json()` также
+  батчит state-snapshot для инструментов без serialized-обёртки.
+- Read-only инструменты (`pw_models`, `pw_geometry`, `pw_status`, `pw_events`,
+  `pw_env`, `pw_scan`, `pw_controls`, `pw_meta`, `pw_recovery`,
+  `pw_open_scene`, `pw_launch`, `pw_print_settings`) получили `_batched_tool`.
+  `_request_batch` теперь lazy: при отсутствии PWS не пытается подключиться до
+  первого реального запроса, поэтому launch/open продолжают работать.
+- Замеры до/после на живом PWS 172436:
+  `pw_status` 15.966→0.437 с, `pw_models` 9.343→0.342,
+  `pw_events` 16.150→0.493, `pw_env` 9.582→0.355,
+  `pw_meta` 10.025→0.368, `pw_scan` 10.755→0.347,
+  `pw_controls` 10.549→0.310, `pw_geometry` 12.1→0.392,
+  `pw_print_settings` 1.194→0.363.
+- `pw_hollow`: исправлено ложное `completion_verified` по строке
+  `HandleTaskStarted ... TASK_HOLLOW_MESH`. Теперь ожидается только запись
+  завершения (`HandleHollowMesh`/`HandleTaskCompleted`/`onModelHollowed`).
+  Проверка на тестовой модели: 2.545 с, evidence
+  `HandleHollowMesh ... 模型抽壳任务完成`, тестовая модель удалена.
+- `pw_layout`: `_progress_state` вызывается с закэшированным
+  `GlobalProgressBar` вместо повторного `find_node` каждые 0.3 с.
+- Контрольные замеры после батчинга: `pw_open` 2.794 с (включая штатную
+  паузу импорта), `pw_select` 0.401, `pw_export_stl` 0.398,
+  `pw_support` 0.557, `pw_delete` 1.059. `pw_layout` 9.833 с — это время
+  самой раскладки PWS и штатных пауз Placing panel, не переоткрытие pipe.
+
 ## Раунд 106 — 2026-12-31 (ускорение Punch: 74 с → 3.1 с)
 
 - Причина задержки была не в worker’е PWS, а в bridge:

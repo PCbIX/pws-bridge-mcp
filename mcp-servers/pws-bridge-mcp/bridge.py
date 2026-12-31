@@ -144,8 +144,6 @@ class PWSBridge:
         with _REQUEST_MUTEX:
             self._request_batch_depth += 1
             try:
-                if self._request_batch_depth == 1:
-                    self._connect()
                 yield
             finally:
                 self._request_batch_depth -= 1
@@ -1341,7 +1339,13 @@ class PWSBridge:
         grace_until = time.time() + 5.0
         while time.time() < deadline:
             tail = self._log_tail(log, before_log) if log else ""
-            hits = [l for l in tail.splitlines() if "TASK_HOLLOW_MESH" in l]
+            # Match only completion records.  "TASK_HOLLOW_MESH" also occurs
+            # in HandleTaskStarted at the beginning of the job; treating that
+            # as completion used to return before the Hollow worker finished.
+            hits = [l for l in tail.splitlines()
+                    if "TASK_HOLLOW_MESH" in l and
+                    ("HandleTaskCompleted" in l or "HandleHollowMesh" in l or
+                     "onModelHollowed" in l or "任务完成" in l)]
             if hits:
                 evidence = hits[-1]
                 completed = True
@@ -3152,11 +3156,13 @@ class PWSBridge:
         res = self.call_address(ql, "layoutAll")
         progress_seen = False
         progress = {"present": False, "visible": False}
+        progress_node = self.find_node("GlobalProgressBar")
         deadline = time.time() + 180.0
         grace_until = time.time() + 5.0
         settled = False
         while time.time() < deadline:
-            progress = self._progress_state()
+            # Cache the node: do not re-fetch the whole QML tree every poll.
+            progress = self._progress_state(progress_node)
             if progress.get("visible"):
                 progress_seen = True
             elif progress_seen:
