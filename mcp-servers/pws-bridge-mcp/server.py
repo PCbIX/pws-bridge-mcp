@@ -582,9 +582,10 @@ def pw_punch(point_x: float, point_y: float, point_z: float,
     Verified on solid and pre-hollowed STL and on clean two-shell and BCC
     PWS-Hollows. The worker needs a QQuick render frame for its model visitor;
     the bridge pumps QQuickItem::update/processEvents while waiting. There is
-    no mouse input or desktop click. In the tested desktop environment PWS
-    also needed its viewport active; see out/pws-final-build.py for the UIA
-    focus helper used before calling punch. keep=True and keep=False are
+    no mouse input, desktop click, window activation, resize, or z-order call;
+    the PWS window must merely be visible/exposed. QML Punch fields are
+    switched to the Punch page first and verified together with the resulting
+    PerforationParas values before preview. keep=True and keep=False are
     supported. By default the local thickness guard requires >= L2 + 0.05 mm.
     For a through-shell drain hole set allow_deeper_than_wall=True (L2 may then
     exceed the measured shell thickness). A point on a steep or narrow top

@@ -2069,31 +2069,6 @@ class PWSBridge:
         found.sort(key=lambda item: item[0])
         return found[0][1] if found else None
 
-    def _set_pws_window_topmost(self, topmost: bool) -> int | None:
-        """Expose the render window without activating it or moving focus."""
-        hwnd = self._find_visible_pws_window()
-        if not hwnd:
-            return None
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
-        user32.SetWindowPos.argtypes = [
-            wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int,
-            ctypes.c_int, ctypes.c_int, ctypes.c_uint]
-        user32.SetWindowPos.restype = wt.BOOL
-        user32.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
-        user32.ShowWindow.restype = wt.BOOL
-        if topmost:
-            # SW_SHOWNOACTIVATE: show a hidden/minimized window without focus.
-            user32.ShowWindow(hwnd, 4)
-            user32.SetWindowPos(
-                hwnd, wt.HWND(-1), 0, 0, 0, 0,
-                0x0001 | 0x0002 | 0x0010 | 0x0040)
-        else:
-            # HWND_NOTOPMOST, leaving activation and geometry unchanged.
-            user32.SetWindowPos(
-                hwnd, wt.HWND(-2), 0, 0, 0, 0,
-                0x0001 | 0x0002 | 0x0010)
-        return hwnd
-
     def _prepare_punch_render_pump(self) -> dict[str, int]:
         """Resolve the QuickFramebufferObject used by the Punch worker.
 
@@ -2131,10 +2106,12 @@ class PWSBridge:
         if not fbo:
             raise BridgeError("PhotonFrameBufferObject is unavailable "
                               "(Punch render pump cannot be prepared)")
-        hwnd = self._set_pws_window_topmost(True)
+        # Read-only lookup: never show, resize, raise, or activate the window.
+        # Only the in-process Qt render pump is used.
+        hwnd = self._find_visible_pws_window()
         if not hwnd:
             raise BridgeError("visible PWS window is unavailable "
-                              "(Punch render pump cannot expose the viewport)")
+                              "(native Punch render pump needs an exposed viewport)")
         return {
             "process_events": qtcore + 0xaa410,
             "item_update": qtquick + 0x6a800,
@@ -2224,15 +2201,76 @@ class PWSBridge:
         if not isinstance(qml, str) or not qml.startswith("0x"):
             raise BridgeError("qmlHollowPunch pointer unavailable")
 
-        for prop, value in (("outDiameter", float(d1)),
-                            ("insideDiameter", float(d2)),
-                            ("extenLengthL1", float(l1)),
-                            ("grooveDepthL2", float(l2)),
-                            ("keppHole", bool(keep))):
-            self.set_property(qml, prop, value)
-        self.call_address(win["address"], "setParas")
+        # QML bindings only accept Punch parameter writes after the Punch
+        # page/expand item is active.  If they are written while the panel is
+        # still on Hollow, PWS keeps defaults (D2=0.5, L1=1, L2=1) and silently
+        # produces a shallow pocket.  Select the page first, then write and
+        # verify every value before asking PWS to build PerforationParas.
         self.set_property(qml, "currentPage", 1)
         self.call_address(win["address"], "updateType")
+        time.sleep(0.35)
+        expected_qml = {
+            "outDiameter": float(d1),
+            "insideDiameter": float(d2),
+            "extenLengthL1": float(l1),
+            "grooveDepthL2": float(l2),
+            "keppHole": bool(keep),
+        }
+
+        def read_number(prop: str) -> float:
+            raw = self.property(qml, prop).get("value")
+            if raw is None:
+                raise BridgeError("Punch parameter %s has no readable value" % prop)
+            return float(str(raw).replace(",", ".").strip())
+
+        for attempt in range(2):
+            for prop, value in expected_qml.items():
+                self.set_property(qml, prop, value)
+                time.sleep(0.08)
+            actual_qml = {
+                "outDiameter": read_number("outDiameter"),
+                "insideDiameter": read_number("insideDiameter"),
+                "extenLengthL1": read_number("extenLengthL1"),
+                "grooveDepthL2": read_number("grooveDepthL2"),
+                "keppHole": bool(self.property(qml, "keppHole").get("value")),
+            }
+            if all(abs(actual_qml[k] - float(v)) <= 1e-4
+                   if k != "keppHole" else actual_qml[k] == v
+                   for k, v in expected_qml.items()):
+                break
+            if attempt == 0:
+                self.set_property(qml, "currentPage", 1)
+                self.call_address(win["address"], "updateType")
+                time.sleep(0.35)
+        else:
+            raise BridgeError(
+                "Punch QML parameters did not apply (requested %r, read back %r); "
+                "refusing to start a shallow/unsafe Punch" %
+                (expected_qml, actual_qml))
+        paras_result = self.call_address(win["address"], "setParas")
+        if not paras_result.get("ok"):
+            raise BridgeError("HollowPunchingWindow.setParas failed: %r" % paras_result)
+        time.sleep(0.15)
+        expected_perf = {
+            "r1": float(d2) / 2.0,
+            "r2": float(d1) / 2.0,
+            "e1": float(l2),
+            "e2": float(l1),
+            "keep": 1.0 if keep else 0.0,
+        }
+        actual_perf = {}
+        for prop, want in expected_perf.items():
+            raw = self.property(perf["address"], prop).get("value")
+            try:
+                actual_perf[prop] = float(str(raw).replace(",", ".").strip())
+            except (TypeError, ValueError):
+                raise BridgeError(
+                    "PerforationParas.%s is unreadable after setParas: %r" %
+                    (prop, raw))
+        if any(abs(actual_perf[k] - v) > 1e-4 for k, v in expected_perf.items()):
+            raise BridgeError(
+                "PerforationParas parameters did not apply (requested %r, read back %r); "
+                "refusing to start Punch" % (expected_perf, actual_perf))
 
         base = self._mainwindow_base()
         gz = self._read_u64(base + 0x3b61898)
@@ -2438,7 +2476,6 @@ class PWSBridge:
         success = (native_ok and not error and not dialog_title and
                    not dialog_desc and positive and
                    not progress.get("visible", False))
-        self._set_pws_window_topmost(False)
         return {
             "success": success,
             "completed": completed,
@@ -2457,6 +2494,8 @@ class PWSBridge:
             "hole_axis2": hole_axis2,
             "parameters": {"d1": d1, "d2": d2, "l1": l1, "l2": l2,
                            "keep": keep},
+            "qml_parameters": actual_qml,
+            "perforation_parameters": actual_perf,
             "perforate_result": perforate_result,
             "perforate_engine": perforate_engine,
             "new_models": new_models,

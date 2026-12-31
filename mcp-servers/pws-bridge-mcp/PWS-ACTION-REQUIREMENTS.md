@@ -130,10 +130,16 @@ pw_punch(point_x, point_y, point_z,
       создан.
 - [ ] Вызывает `GizmoController::perforate()` RVA `0x4ef340` в GUI-потоке.
 - [ ] Пока worker ждёт, bridge делает render-pump (`QQuickItem::update` +
-      `QCoreApplication::processEvents` на `PhotonFrameBufferObject`). В этой
-      среде перед Punch нужен активный viewport: финальные скрипты вызывают
-      UIA `pwlib.window(5).set_focus()` (без мыши и desktop-кликов). Без
-      кадра worker может получить пустой `trianglesProp` и уронить renderer.
+      `QCoreApplication::processEvents` на `PhotonFrameBufferObject`). Окно
+      должно быть видимым/экспонированным, но его нельзя активировать, поднимать
+      TOPMOST, двигать или менять размер. Проверено в фоне без UIA.
+      Без кадра worker может получить пустой `trianglesProp` и уронить renderer.
+- [ ] QML-параметры (`outDiameter`, `insideDiameter`, `extenLengthL1`,
+      `grooveDepthL2`, `keppHole`) пишутся ТОЛЬКО после `currentPage=1` и
+      `updateType`; затем читаются обратно, вызывается `setParas`, и
+      `PerforationParas` проверяются по `r1=d2/2, r2=d1/2, e1=l2, e2=l1,
+      keep`. При расхождении операция прекращается до preview. Недостаточно
+      проверить только `success=true`: PWS раньше молча резал L2=1.0.
 - [ ] Валидатор точки пропускает треугольники нулевой площади; это
       устраняет деление на ноль на BCC-меше после первого Punch.
 

@@ -2,13 +2,31 @@
 
 Все даты по локальному времени Windows (Europe/Moscow), 2026-12-28/29.
 
-## Раунд 103 — 2026-12-31 (render-pump Punch, вырожденные треугольники, отключение experimental-маршрутов)
+## Раунд 104 — 2026-12-31 (нативный фон без TOPMOST/UIA; проверка QML-параметров)
+
+- Из `bridge.py` удалены `_set_pws_window_topmost` и все вызовы
+  ShowWindow/SetWindowPos; UIA set_focus в штатном коде отсутствует. Punch
+  использует только in-process render-pump. Проверено на PWS 57264: окно не
+  foreground, `WS_EX_TOPMOST=false`, прямоугольник окна не меняется.
+- `punch()` теперь сначала выбирает страницу Punch (`currentPage=1`,
+  `updateType`), затем пишет D1/D2/L1/L2/keep, читает QML обратно, вызывает
+  `setParas` и проверяет `PerforationParas` (`r1=d2/2, r2=d1/2, e1=l2,
+  e2=l1, keep`). При расхождении BridgeError до preview. Причина: на неверной
+  странице QML принимал лишь часть значений, PWS молча резал L2=1.0 или
+  формировал несовместимые D1/D2, что давало `onPerforationError` и падение.
+- Проверено: QML readback 3/2/2/2.6, PerforationParas 1.0/1.5/2.6/2.0,
+  фактическая глубина 2.6 мм. Back — 8/8 Punch и ray-check 8/8; Cover — 2/2
+  и 2/2; PWS 57264 жив. Полные данные — `out/pws-final-build.json`,
+  `out/verify-final.txt`, `out/uvtools-*.txt`.
+- UIA-фокус/нормализация окна сохранены только как архивный аварийный резерв
+  (`out/archive-uia-tainted/`), в публичном MCP не используются.
+
+## Раунд 103 — 2026-12-31 (render-pump Punch; исторический, UIA/TOPMOST удалены в раунде 104)
 
 - `punch()` в рабочем `bridge.py`: render-pump `QQuickItem::update` +
   `QCoreApplication::processEvents` во время ожидания worker’а; поиск
-  видимого окна PWS по PID и `HWND_TOPMOST` с `SWP_NOACTIVATE`. В этой среде
-  всё равно требуется активный viewport: финальные скрипты вызывают UIA
-  `pwlib.window(5).set_focus()` перед Punch (мышь не двигается).
+  видимого окна PWS по PID. Этот промежуточный вариант ещё использовал
+  `HWND_TOPMOST`/UIA-фокус; оба способа позднее признаны нарушением и удалены.
   `allow_deeper_than_wall=true` разрешает осознанный сквозной слив при
   L2 > локальной толщины; обычный guard `L2+0.05 мм` сохранён.
 - `_closest_point_on_triangle` защищён от нулевых знаменателей; валидатор
@@ -18,9 +36,8 @@
   `use_release_slot`, `use_window_click`, `use_left_release_raw`,
   `use_press_flag`. Низкоуровневые поля остаются только для диагностики, но
   не доступны через MCP. Рабочий маршрут — native preview/perforate.
-- Проверено: Back — 8/8 Punch + ray-check 8/8; Cover — 2/2 Punch + ray-check
-  2/2; PWS 18764 пережил все операции. Полные данные — `out/pws-final-build.json`,
-  `out/verify-final.txt`, `out/uvtools-*.txt`.
+- Первые артефакты того раунда сохранены в `out/archive-uia-tainted/` и не
+  являются финальными; актуальный результат — раунд 104.
 
 ## Раунд 102 — 2026-12-30 (Repair-диалог: чинить, а не отменять)
 
