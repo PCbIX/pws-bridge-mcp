@@ -43,7 +43,9 @@ def _state_snapshot() -> dict:
         except Exception as exc:
             state["progress_error"] = str(exc)
         try:
-            state["dialogs"] = b.dialogs()
+            # Reuse the progress_state already read above instead of walking
+            # the QML tree and reading GlobalProgressBar properties twice.
+            state["dialogs"] = b.dialogs(state.get("progress"))
         except Exception as exc:
             state["dialogs_error"] = str(exc)
         return state
@@ -88,8 +90,12 @@ def _batched_tool(fn):
     """Batch all bridge requests of a read-only MCP tool into one pipe."""
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
-        with bridge()._request_batch():
-            return fn(*args, **kwargs)
+        # Same lock order as _serialized_tool: operation mutex first, then the
+        # request mutex held by _request_batch.  Taking these in the opposite
+        # order in a read-only tool could deadlock against a concurrent Punch.
+        with operation_guard():
+            with bridge()._request_batch():
+                return fn(*args, **kwargs)
     return wrapper
 
 

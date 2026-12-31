@@ -1335,6 +1335,7 @@ class PWSBridge:
         progress_seen = False
         completed = False
         last_sig = None
+        next_geom_probe = time.time() + 3.0
         deadline = time.time() + 180.0
         grace_until = time.time() + 5.0
         while time.time() < deadline:
@@ -1350,7 +1351,12 @@ class PWSBridge:
                 evidence = hits[-1]
                 completed = True
                 break
-            if selected_id is not None and before_geom is not None:
+            # Geometry is only a fallback when the completion log is missing.
+            # Do not pull the full mesh every second (the log event is emitted
+            # at completion by HandleHollowMesh/HandleTaskCompleted).
+            if (selected_id is not None and before_geom is not None and
+                    time.time() >= next_geom_probe):
+                next_geom_probe = time.time() + 3.0
                 try:
                     g1 = self.geometry(selected_id, include_mesh=False)
                     sig = (g1.get("vertex_count"), g1.get("triangle_count"))
@@ -3008,7 +3014,7 @@ class PWSBridge:
                 "radio": radio, "ok": ok, "press": pressed,
                 "status_after": self.open_scene_dialog()}
 
-    def dialogs(self) -> dict[str, Any]:
+    def dialogs(self, progress_state: dict[str, Any] | None = None) -> dict[str, Any]:
         """All known blocking PWS dialogs, checked by visibility where possible."""
         out = {}
         for key, fn in (("scene_file", self.recovery_dialog),
@@ -3037,8 +3043,16 @@ class PWSBridge:
                                        "title": "Repair Model(s)"}
         else:
             out["repair_model"] = {"present": False, "visible": False}
-        progress = self.find_node("GlobalProgressBar")
-        if progress:
+        if progress_state is not None:
+            out["progress"] = {
+                "message": progress_state.get("processMsg", ""),
+                "status": progress_state.get("_status"),
+                "value": progress_state.get("maxProgressValue", ""),
+                "clickCancel": progress_state.get("clickCancel", False),
+            }
+        else:
+            progress = self.find_node("GlobalProgressBar")
+        if progress_state is None and progress:
             try:
                 out["progress"] = {
                     "message": self.property(progress["address"], "processMsg").get("value", ""),
@@ -3157,12 +3171,18 @@ class PWSBridge:
         progress_seen = False
         progress = {"present": False, "visible": False}
         progress_node = self.find_node("GlobalProgressBar")
+        next_node_probe = time.time() + 1.0
         deadline = time.time() + 180.0
         grace_until = time.time() + 5.0
         settled = False
         while time.time() < deadline:
             # Cache the node: do not re-fetch the whole QML tree every poll.
-            progress = self._progress_state(progress_node)
+            # If it was not present initially, retry at most once per second.
+            if progress_node is None and time.time() >= next_node_probe:
+                progress_node = self.find_node("GlobalProgressBar")
+                next_node_probe = time.time() + 1.0
+            progress = (self._progress_state(progress_node)
+                        if progress_node else {"present": False, "visible": False})
             if progress.get("visible"):
                 progress_seen = True
             elif progress_seen:

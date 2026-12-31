@@ -2,6 +2,25 @@
 
 Все даты по локальному времени Windows (Europe/Moscow), 2026-12-28/29.
 
+## Раунд 108 — 2026-12-31 (исправления по независимому аудиту)
+
+- Независимый read-only сабагент выявил ABBA-риск: `_batched_tool` брал
+  request mutex до operation mutex, а mutating tools — наоборот.
+  `_batched_tool` теперь берёт `operation_guard()` → `_request_batch()`, как и
+  `_serialized_tool`. `pw_recovery`/`pw_open_scene` теперь тоже идут под
+  operation guard.
+- Конкурентный стресс в двух процессах (20×`pw_status` + 20×`pw_select('all')`
+  одновременно) завершился exit 0 за 16.41 с без 30-секундного таймаута.
+- `hollow()` больше не выгружает полный меш каждую секунду: geometry fallback
+  не чаще раза в 3 с, основной сигнал — запись завершения в лога PWS.
+- `layout()` при отсутствии кэшированного `GlobalProgressBar` ищет его не чаще
+  раза в секунду.
+- `dialogs()` может принять уже прочитанный `progress_state`;
+  `_state_snapshot()` больше не читает прогресс дважды.
+- Сырые финальные тайминги read-only tools: `out/tool-audit-timings.json`
+  (13 инструментов, 0.291–0.485 с). Конкурентный тест:
+  `out/tool-audit-concurrency.json`.
+
 ## Раунд 107 — 2026-12-31 (аудит всех MCP-инструментов)
 
 - `_serialized_tool` теперь оборачивает в `_request_batch` весь вызов:
