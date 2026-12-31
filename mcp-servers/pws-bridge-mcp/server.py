@@ -267,6 +267,12 @@ def pw_controls() -> str:
 
 
 @mcp.tool()
+def pw_meta(class_prefix: str) -> str:
+    """Read QMetaObject properties and methods for the first QObject matching class_prefix."""
+    return _json(bridge().meta_info(class_prefix))
+
+
+@mcp.tool()
 @_serialized_tool
 def pw_open(paths: list[str], clear_scene: bool = False) -> str:
     """Load model files through PWS's internal import path. clear_scene deletes every model
@@ -546,8 +552,9 @@ def pw_hollow(wall_thickness_mm: float = None, accuracy_mm: float = None,
     filter_type defaults to 0 (Number) and max_cavity_number to 50; both are set
     and read back. filter_type: 0=Number, 1=Volume, 2=None.
     For `pw_punch` the point/normal must lie on the real wall, and the bridge
-    requires local wall thickness >= L2 + 0.05 mm. On a 1.5 mm wall use at most
-    L2=1.4 (prefer 1.3 or less when PWS reports Shell is too deep)."""
+    normally requires local wall thickness >= L2 + 0.05 mm. On a 1.5 mm wall
+    use L2 <= 1.45 (prefer 1.4) unless deliberately cutting a through-shell
+    drain with `allow_deeper_than_wall=true`."""
     return _json(bridge().hollow(wall_thickness_mm, accuracy_mm,
                                  cell_size_mm, structure_radius_mm,
                                  lattice_structure, filter_type,
@@ -560,8 +567,9 @@ def pw_punch(point_x: float, point_y: float, point_z: float,
              normal_x: float = 0.0, normal_y: float = 0.0,
              normal_z: float = 1.0, d1: float = 4.0, d2: float = 2.0,
              l1: float = 2.0, l2: float = 5.0, keep: bool = True,
-             timeout_s: float = 20.0, model_id: int = None) -> str:
-    """Parametric Punch through the in-process PWS bridge — no mouse clicks.
+             timeout_s: float = 20.0, model_id: int = None,
+             allow_deeper_than_wall: bool = False) -> str:
+    """Parametric Punch through the verified in-process PWS bridge.
 
     point_x/point_y/point_z is a surface point in PWS world coordinates and
     normal_x/normal_y/normal_z the outward surface normal. The bridge finds
@@ -572,15 +580,22 @@ def pw_punch(point_x: float, point_y: float, point_z: float,
     select exactly one model (or keep a single model). The point is validated
     against the target mesh (<=0.75 mm) before the worker is started.
     Verified on solid and pre-hollowed STL and on clean two-shell and BCC
-    PWS-Hollows. The local thickness guard requires >= L2 + 0.05 mm and rejects
-    thin/edge points before preview. keep=True and keep=False are supported.
-    With insufficient margin PWS 4.3.0 can report onPerforationError /
-    startCrashReport. A point on a steep or narrow top shelf can still be
-    rejected as `Shell is too deep`; prefer a real vertical wall below the rim.
+    PWS-Hollows. The worker needs a QQuick render frame for its model visitor;
+    the bridge pumps QQuickItem::update/processEvents while waiting. There is
+    no mouse input or desktop click. In the tested desktop environment PWS
+    also needed its viewport active; see out/pws-final-build.py for the UIA
+    focus helper used before calling punch. keep=True and keep=False are
+    supported. By default the local thickness guard requires >= L2 + 0.05 mm.
+    For a through-shell drain hole set allow_deeper_than_wall=True (L2 may then
+    exceed the measured shell thickness). A point on a steep or narrow top
+    shelf can still be rejected as `Shell is too deep`. The unsafe experimental
+    AppGlobal / release-slot / window-click routes are intentionally not
+    exposed by this tool any more; use the verified preview/perforate route.
     """
     return _json(bridge().punch(point_x, point_y, point_z,
                                 normal_x, normal_y, normal_z,
-                                d1, d2, l1, l2, keep, timeout_s, model_id))
+                                d1, d2, l1, l2, keep, timeout_s, model_id,
+                                allow_deeper_than_wall=allow_deeper_than_wall))
 
 
 if __name__ == "__main__":

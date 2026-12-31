@@ -55,15 +55,20 @@
       SR=1.0) Punch возможен, но требует запаса: локальная толщина должна
       быть не меньше `L2 + 0.05 мм`. Исторические 9 Punch при стенке 1.5 мм
       и `l2=1.5` выполнены до появления этого guard; текущий вызов с такими
-      параметрами будет отклонён до preview.
+      параметрами будет отклонён до preview, если явно не передан
+      `allow_deeper_than_wall=true` для осознанного сквозного слива.
       `lattice_structure=2` отключает решётку и даёт чистый двухслойный меш
       (494 вершины/980 треугольников, части 66+428) — использовать только
       когда нужна именно пустая оболочка без infill. Не считать это
       обязательным условием для Punch.
-- [ ] `L2` должна быть меньше локальной толщины стенки минимум на 0.05 мм;
+- [ ] Обычно `L2` должна быть меньше локальной толщины стенки минимум на 0.05 мм;
       при недостаточном запасе PWS может дать `Shell is too deep` или
       `startCrashReport`. Для стенки 2 мм используйте L2 <= 1.95, для
       измеренной 1.5 мм — L2 <= 1.45 (лучше 1.4 и меньше).
+      Исключение — намеренный сквозной слив через тонкую BCC-стенку:
+      `allow_deeper_than_wall=true` (проверено на 1.5 мм с L2=2.6 при
+      активном render-pump). Внутренняя проверка PWS сохраняется: после
+      `Shell is too deep` проверить геометрию и точку, не повторять вслепую.
 
 ## 4. Punch — параметрический native-путь (verified 2026-12-29)
 
@@ -82,9 +87,10 @@
       Проверка идёт по `pw_geometry`/треугольникам; точка дальше 0.75 мм от
       поверхности отклоняется до запуска worker.
 - [ ] Мост дополнительно проверяет локальную толщину стенки вдоль `-normal`;
-      требуется `local_thickness >= L2 + 0.05 мм`, иначе Punch отклоняется до
-      native preview. Не обходить эту проверку и не повторять Punch после
-      `PWS did not create preview`.
+      по умолчанию требуется `local_thickness >= L2 + 0.05 мм`, иначе Punch
+      отклоняется до native preview. `allow_deeper_than_wall=true` разрешён
+      только для намеренного сквозного слива; не обходить проверку случайно
+      и не повторять Punch после `PWS did not create preview`.
 - [ ] Нет видимого `GlobalProgressBar` от предыдущей операции: `pw_punch` ждёт
       его скрытия до заданного `timeout_s`, затем работает.
 - [ ] Не использовать мышь/UI-клик/Pick для получения результата Punch.
@@ -123,6 +129,13 @@ pw_punch(point_x, point_y, point_z,
       `GizmoController+0x190` и `PerfParas+0x208`; проверяет, что preview
       создан.
 - [ ] Вызывает `GizmoController::perforate()` RVA `0x4ef340` в GUI-потоке.
+- [ ] Пока worker ждёт, bridge делает render-pump (`QQuickItem::update` +
+      `QCoreApplication::processEvents` на `PhotonFrameBufferObject`). В этой
+      среде перед Punch нужен активный viewport: финальные скрипты вызывают
+      UIA `pwlib.window(5).set_focus()` (без мыши и desktop-кликов). Без
+      кадра worker может получить пустой `trianglesProp` и уронить renderer.
+- [ ] Валидатор точки пропускает треугольники нулевой площади; это
+      устраняет деление на ноль на BCC-меше после первого Punch.
 
 ### 4.4. Проверка результата
 
@@ -212,13 +225,19 @@ pw_punch(point_x, point_y, point_z,
 Параметрический `pw_punch(point, normal, D1/D2/L1/L2/keep, model_id)` работает
 через in-process bridge, без мыши и UI-pick. Подтверждено на solid
 `asymmetric.stl` (`keep=True` и `keep=False`), на pre-hollowed
-`asymmetric.hollow.stl` и на двух solid-моделях (изменена только целевая).
-`keep=False`: 66→114 вершин, 128→224 треугольника, новых моделей нет.
-`pw_geometry`, `pw_delete`, `pw_scale`, `pw_mirror` проверены.
+`asymmetric.hollow.stl`, на двух solid-моделях и в финале на реальных
+Back/Cover.
 
 PWS-Hollow → Punch: BCC (`lattice_structure=0`, CS=10, SR=1) и
-clean-оболочка (`lattice_structure=2`) поддерживаются, но обязателен запас
-`local_thickness >= L2 + 0.05 мм`. Слишком большой L2 или неподходящая
-точка/нормаль отклоняются; после `Shell is too deep` не повторять Punch
-вслепую и проверять геометрию. MCP-сервер зарегистрирован в DSH-профиле как
-`pws-bridge` (`mcp__pws-bridge__*`).
+clean-оболочка (`lattice_structure=2`) поддерживаются. Обычный guard —
+`local_thickness >= L2 + 0.05 мм`; для сквозного слива через стенку 1.5 мм
+использован `allow_deeper_than_wall=true` с L2=2.6. Слишком большая L2 или
+неподходящая точка/нормаль всё равно могут дать `Shell is too deep`; после
+этого не повторять Punch вслепую и проверять геометрию.
+
+Проверено 31.12.2026: публичный `pw_punch` больше не принимает опасные
+experimental-флаги (AppGlobal/release-slot/window-click/left-release/press).
+Back — 8/8 отверстий, Cover — 2/2 (ray-check с запасом 1 мм под внутренней
+стенкой). `allow_deeper_than_wall` доступен, потому что финальные сливные
+отверстия требуют его. MCP-сервер зарегистрирован как `pws-bridge`
+(`mcp__pws-bridge__*`).

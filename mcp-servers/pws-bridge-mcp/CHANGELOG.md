@@ -2,6 +2,26 @@
 
 Все даты по локальному времени Windows (Europe/Moscow), 2026-12-28/29.
 
+## Раунд 103 — 2026-12-31 (render-pump Punch, вырожденные треугольники, отключение experimental-маршрутов)
+
+- `punch()` в рабочем `bridge.py`: render-pump `QQuickItem::update` +
+  `QCoreApplication::processEvents` во время ожидания worker’а; поиск
+  видимого окна PWS по PID и `HWND_TOPMOST` с `SWP_NOACTIVATE`. В этой среде
+  всё равно требуется активный viewport: финальные скрипты вызывают UIA
+  `pwlib.window(5).set_focus()` перед Punch (мышь не двигается).
+  `allow_deeper_than_wall=true` разрешает осознанный сквозной слив при
+  L2 > локальной толщины; обычный guard `L2+0.05 мм` сохранён.
+- `_closest_point_on_triangle` защищён от нулевых знаменателей; валидатор
+  `_validate_surface_point` пропускает треугольники нулевой площади. Это
+  устранило `ZeroDivisionError` после первого Punch Cover на BCC-меше.
+- Публичный MCP `pw_punch` больше не принимает `use_appglobal`,
+  `use_release_slot`, `use_window_click`, `use_left_release_raw`,
+  `use_press_flag`. Низкоуровневые поля остаются только для диагностики, но
+  не доступны через MCP. Рабочий маршрут — native preview/perforate.
+- Проверено: Back — 8/8 Punch + ray-check 8/8; Cover — 2/2 Punch + ray-check
+  2/2; PWS 18764 пережил все операции. Полные данные — `out/pws-final-build.json`,
+  `out/verify-final.txt`, `out/uvtools-*.txt`.
+
 ## Раунд 102 — 2026-12-30 (Repair-диалог: чинить, а не отменять)
 
 - `ensure_ready()` при видимом `ModelRepairWindow` нажимает кнопку

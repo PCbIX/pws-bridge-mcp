@@ -329,8 +329,19 @@ class PWSBridge:
         return {"fixed_ids": ids, "bridge_result": res, "models": self.model_list()}
 
     def _slice_log(self) -> Path | None:
-        base = Path(os.environ.get("LOCALAPPDATA", "")) / "ANYCUBIC"
-        logs = list(base.glob("AnycubicPhotonWorkshop_*/Log/application_Log.log"))
+        logs: list[Path] = []
+        # PWS 4.3.0 writes its current log into LocalLow\ANYCUBIC.  Older
+        # installations/profiles may still leave a newer-looking copy in
+        # Local\ANYCUBIC; search both and choose by modification time.
+        userprofile = os.environ.get("USERPROFILE", "")
+        localappdata = os.environ.get("LOCALAPPDATA", "")
+        for base in (
+            Path(userprofile) / "AppData" / "LocalLow" / "ANYCUBIC",
+            Path(localappdata) / "ANYCUBIC",
+        ):
+            if str(base) not in ("", "."):
+                logs.extend(base.glob(
+                    "AnycubicPhotonWorkshop_*/Log/application_Log.log"))
         return max(logs, key=lambda p: p.stat().st_mtime) if logs else None
 
     @staticmethod
@@ -774,6 +785,29 @@ class PWSBridge:
                 out["punch_preview_rva_readable"] = False
                 out["punch_preview_rva_error"] = str(exc)
         return out
+
+    def meta_info(self, class_prefix: str) -> dict[str, Any]:
+        """Return QMetaObject properties/methods for the first matching QObject."""
+        if class_prefix.startswith("GizmoController"):
+            base = self._mainwindow_base()
+            ptr = self._read_u64(base + 0x3b61898)
+            if not ptr:
+                raise BridgeError("GizmoController pointer is unavailable")
+            meta = self.request("meta_addr " + hex(ptr))
+            return {
+                "node": {"class": "GizmoController", "address": hex(ptr)},
+                "properties": meta.get("properties", []),
+                "methods": meta.get("methods", []),
+            }
+        node = self.find_node(class_prefix)
+        if not node:
+            raise BridgeError("QObject not found: %s" % class_prefix)
+        meta = self.request("meta_addr " + node["address"])
+        return {
+            "node": {k: node.get(k) for k in ("id", "class", "address")},
+            "properties": meta.get("properties", []),
+            "methods": meta.get("methods", []),
+        }
 
     def inventory(self) -> dict[str, Any]:
         nodes = self.request("tree").get("nodes", [])
@@ -1779,7 +1813,11 @@ class PWSBridge:
             return b
         vc = d1 * d4 - d3 * d2
         if vc <= 0.0 and d1 >= 0.0 and d3 <= 0.0:
-            v = d1 / (d1 - d3)
+            denom = d1 - d3
+            # Degenerate ab edge: p is at a for the boundary case d1=d3=0.
+            if denom <= 1e-30:
+                return a
+            v = d1 / denom
             return (a[0] + v * ab[0], a[1] + v * ab[1], a[2] + v * ab[2])
         cp = (p[0] - c[0], p[1] - c[1], p[2] - c[2])
         d5, d6 = dot(ab, cp), dot(ac, cp)
@@ -1787,15 +1825,27 @@ class PWSBridge:
             return c
         vb = d5 * d2 - d1 * d6
         if vb <= 0.0 and d2 >= 0.0 and d6 <= 0.0:
-            w = d2 / (d2 - d6)
+            denom = d2 - d6
+            # Degenerate ac edge.
+            if denom <= 1e-30:
+                return a
+            w = d2 / denom
             return (a[0] + w * ac[0], a[1] + w * ac[1], a[2] + w * ac[2])
         va = d3 * d6 - d5 * d4
         if va <= 0.0 and (d4 - d3) >= 0.0 and (d5 - d6) >= 0.0:
-            w = (d4 - d3) / ((d4 - d3) + (d5 - d6))
+            denom = (d4 - d3) + (d5 - d6)
+            # Degenerate bc edge.
+            if denom <= 1e-30:
+                return b
+            w = (d4 - d3) / denom
             return (b[0] + w * (c[0] - b[0]),
                     b[1] + w * (c[1] - b[1]),
                     b[2] + w * (c[2] - b[2]))
-        denom = 1.0 / (va + vb + vc)
+        area_denom = va + vb + vc
+        if abs(area_denom) <= 1e-30:
+            # Zero-area triangle: the closest point is one of its vertices.
+            return a
+        denom = 1.0 / area_denom
         v = vb * denom
         w = vc * denom
         return (a[0] + ab[0] * v + ac[0] * w,
@@ -1844,8 +1894,16 @@ class PWSBridge:
         best_sq = float("inf")
         best_tri = -1
         for index, (ia, ib, ic) in enumerate(tris):
-            q = self._closest_point_on_triangle(
-                point, verts[ia], verts[ib], verts[ic])
+            va, vb, vc = verts[ia], verts[ib], verts[ic]
+            # Hollow/Punch output can contain zero-area triangles.  They have
+            # no surface to hit and make the edge barycentric formulas divide
+            # by zero (observed on Cover after the first Punch).
+            ux, uy, uz = vb[0] - va[0], vb[1] - va[1], vb[2] - va[2]
+            vx, vy, vz = vc[0] - va[0], vc[1] - va[1], vc[2] - va[2]
+            nx, ny, nz = uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx
+            if nx * nx + ny * ny + nz * nz <= 1e-24:
+                continue
+            q = self._closest_point_on_triangle(point, va, vb, vc)
             dx, dy, dz = point[0] - q[0], point[1] - q[1], point[2] - q[2]
             dist_sq = dx * dx + dy * dy + dz * dz
             if dist_sq < best_sq:
@@ -1922,16 +1980,12 @@ class PWSBridge:
                 raise BridgeError(
                     "could not find an interior surface along -normal; "
                     "local wall thickness is unverified (refusing Punch)")
-            if nearest is not None:
-                result["local_thickness_mm"] = round(nearest, 4)
-                # Require a real margin below the local wall thickness. PWS
-                # 4.3.0 crashed when L2 equalled the measured 1.49 mm shell;
-                # a 0.05 mm reserve turns that into a safe early rejection.
-                if nearest < float(min_thickness_mm) + 0.05:
-                    raise BridgeError(
-                        "local shell thickness %.3f mm has insufficient margin for "
-                        "groove depth L2=%.3f mm (need >= L2+0.05); choose another "
-                        "point or reduce L2" % (nearest, float(min_thickness_mm)))
+            result["local_thickness_mm"] = round(nearest, 4)
+            if nearest < float(min_thickness_mm) + 0.05:
+                raise BridgeError(
+                    "ray thickness %.3f mm has insufficient margin for groove "
+                    "depth L2=%.3f mm (need >= L2+0.05); choose another point "
+                    "or reduce L2" % (nearest, float(min_thickness_mm)))
         return result
 
     def _progress_state(self, node: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -1985,13 +2039,127 @@ class PWSBridge:
                 pass
         return False
 
+    def _find_visible_pws_window(self) -> int | None:
+        """Find the visible top-level Qt window owned by this PWS process."""
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
+        user32.GetWindowThreadProcessId.restype = wt.DWORD
+        user32.IsWindowVisible.argtypes = [wt.HWND]
+        user32.IsWindowVisible.restype = wt.BOOL
+        user32.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+        user32.GetClassNameW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+        found: list[tuple[int, int]] = []
+        enum_proc = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+
+        def callback(hwnd, _lparam):
+            pid = wt.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if pid.value == self.pid and user32.IsWindowVisible(hwnd):
+                title = ctypes.create_unicode_buffer(256)
+                cls = ctypes.create_unicode_buffer(256)
+                user32.GetWindowTextW(hwnd, title, 256)
+                user32.GetClassNameW(hwnd, cls, 256)
+                if "AnycubicPhotonWorkshop" in title.value:
+                    found.append((0, int(hwnd)))
+                elif cls.value.startswith("Qt"):
+                    found.append((1, int(hwnd)))
+            return True
+
+        user32.EnumWindows(enum_proc(callback), 0)
+        found.sort(key=lambda item: item[0])
+        return found[0][1] if found else None
+
+    def _set_pws_window_topmost(self, topmost: bool) -> int | None:
+        """Expose the render window without activating it or moving focus."""
+        hwnd = self._find_visible_pws_window()
+        if not hwnd:
+            return None
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.SetWindowPos.argtypes = [
+            wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int,
+            ctypes.c_int, ctypes.c_int, ctypes.c_uint]
+        user32.SetWindowPos.restype = wt.BOOL
+        user32.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
+        user32.ShowWindow.restype = wt.BOOL
+        if topmost:
+            # SW_SHOWNOACTIVATE: show a hidden/minimized window without focus.
+            user32.ShowWindow(hwnd, 4)
+            user32.SetWindowPos(
+                hwnd, wt.HWND(-1), 0, 0, 0, 0,
+                0x0001 | 0x0002 | 0x0010 | 0x0040)
+        else:
+            # HWND_NOTOPMOST, leaving activation and geometry unchanged.
+            user32.SetWindowPos(
+                hwnd, wt.HWND(-2), 0, 0, 0, 0,
+                0x0001 | 0x0002 | 0x0010)
+        return hwnd
+
+    def _prepare_punch_render_pump(self) -> dict[str, int]:
+        """Resolve the QuickFramebufferObject used by the Punch worker.
+
+        The Punch worker runs on an OSG helper thread and waits for its model
+        traversal to be executed as a render job on the QQuick framebuffer.
+        If no frame is requested, the wait can sit for 30 seconds and then the
+        worker calls AcPerforate with an empty mesh.  Pumping QQuickItem::update
+        on that object (plus processEvents on the GUI thread) lets the queued
+        traversal complete normally without touching the mouse or activating
+        the window.
+        """
+        module_reply = self.request("modules")
+        modules = module_reply.get("modules", []) if isinstance(module_reply, dict) else []
+        bases: dict[str, int] = {}
+        for module in modules:
+            name = str(module.get("name", "")).lower()
+            base_text = str(module.get("base", ""))
+            if name and base_text.startswith("0x"):
+                bases[name] = int(base_text, 16)
+        qtcore = bases.get("qt6core.dll")
+        qtquick = bases.get("qt6quick.dll")
+        if not qtcore or not qtquick:
+            raise BridgeError("Qt6Core/Qt6Quick module bases are unavailable "
+                              "for the Punch render pump")
+        # PWS 4.3.0 / Qt 6.10.2: QCoreApplication::processEvents(QFlags)
+        # and QQuickItem::update().  AppGlobal is returned by mainwindow+0x45cb10
+        # and owns the PhotonFrameBufferObject at +0x28.
+        app_reply = self.request(
+            "callptr 0x%x 0x0" % (self._mainwindow_base() + 0x45cb10))
+        try:
+            app = int(str(app_reply.get("ptr", "0x0")), 16)
+        except ValueError:
+            app = 0
+        fbo = self._read_u64(app + 0x28) if app else 0
+        if not fbo:
+            raise BridgeError("PhotonFrameBufferObject is unavailable "
+                              "(Punch render pump cannot be prepared)")
+        hwnd = self._set_pws_window_topmost(True)
+        if not hwnd:
+            raise BridgeError("visible PWS window is unavailable "
+                              "(Punch render pump cannot expose the viewport)")
+        return {
+            "process_events": qtcore + 0xaa410,
+            "item_update": qtquick + 0x6a800,
+            "fbo": fbo,
+            "hwnd": hwnd,
+        }
+
+    def _pump_punch_render(self, pump: dict[str, int]) -> None:
+        self.request("callptr 0x%x 0x0" % pump["process_events"])
+        self.request("callptr 0x%x 0x%x" %
+                     (pump["item_update"], pump["fbo"]))
+
     @_serialized
     def punch(self, point_x: float, point_y: float, point_z: float,
               normal_x: float = 0.0, normal_y: float = 0.0,
               normal_z: float = 1.0, d1: float = 4.0,
               d2: float = 2.0, l1: float = 2.0, l2: float = 5.0,
               keep: bool = True, timeout_s: float = 20.0,
-              model_id: int | None = None) -> dict[str, Any]:
+              model_id: int | None = None,
+              use_appglobal: bool = False,
+              use_release_slot: bool = False,
+              use_window_click: bool = False,
+              use_left_release_raw: bool = False,
+              use_press_flag: bool = False,
+              allow_deeper_than_wall: bool = False) -> dict[str, Any]:
         """Parametric Punch through the in-process PWS bridge.
 
         point_x/point_y/point_z is a point on the model surface in PWS world
@@ -2038,7 +2206,8 @@ class PWSBridge:
                     raise
                 time.sleep(0.5)
         surface = self._validate_surface_point(
-            point, normal, int(model["id"]), min_thickness_mm=float(l2))
+            point, normal, int(model["id"]),
+            min_thickness_mm=(0.0 if allow_deeper_than_wall else float(l2)))
         self.select(str(model["id"]))
 
         win = self.find_node("HollowPunchingWindow")
@@ -2087,7 +2256,7 @@ class PWSBridge:
                     "Punch preview entry unreadable at 0x%x (mainwindow base 0x%x): %s" %
                     (preview_fn, base, exc))
             try:
-                self.request("callthis %d %d" % (preview_fn, gz))
+                self.request("callptr 0x%x 0x%x" % (preview_fn, gz))
             except BridgeError as exc:
                 raise BridgeError(
                     "Punch preview callthis failed (fn=0x%x, gz=0x%x): %s" %
@@ -2125,8 +2294,70 @@ class PWSBridge:
                 raise BridgeError("%s; additionally failed to disarm Punch: %s" %
                                   (exc, disarm_error)) from exc
             raise
-        perforate_result = self.request(
-            "callthis %d %d" % (base + 0x4ef340, gz))
+        # Resolve before perforate so a missing render target aborts safely
+        # instead of starting a worker that would wait for 30 seconds and
+        # then run on an empty mesh.
+        pump = self._prepare_punch_render_pump()
+        perforate_engine = "GizmoController.perforate"
+        if use_left_release_raw:
+            # GizmoController::onLeftBtnMouseRelease, raw entry RVA 0x4edd50.
+            # The QML signal slot only prepares/forwards; this is the function
+            # that handles the actual release/Punch transition.
+            rr = self.request(
+                "callptr 0x%x 0x%x" % (base + 0x4edd50, gz))
+            perforate_result = {"callptr": rr}
+            perforate_engine = "GizmoController.onLeftBtnMouseRelease(raw)"
+        elif use_window_click:
+            # Invoke the same public click handler the QML viewport uses,
+            # with the already validated world-space point; no mouse input.
+            clicked = self.call_address(
+                hex(gz), "windowClicked", "1", repr(point_x), repr(point_y),
+                repr(point_z), "0", "0")
+            perforate_result = {"windowClicked": clicked}
+            perforate_engine = "GizmoController.windowClicked"
+        elif use_release_slot:
+            # Mirror the GUI path: claim the left press and then release it;
+            # the slot runs the prepared Punch state instead of calling the
+            # private perforate() RVA directly.
+            hover = self.call_address(hex(gz), "setHoverOnModel", "1")
+            claim = self.call_address(hex(gz), "claimPerforationLeftPress")
+            release = self.call_address(hex(gz), "releasePerforationLeftPress")
+            perforate_result = {"hover": hover, "claim": claim, "release": release}
+            perforate_engine = "GizmoController.releasePerforationLeftPress"
+        elif use_appglobal:
+            # Experimental safe path: use the public AppGlobal slot with the
+            # prepared QML PerforationParas wrapper instead of the private
+            # GizmoController::perforate RVA. Do not patch the native block
+            # here; the previous experiment did so and crashed PWS.
+            app = self.find_node("AppGlobal")
+            if not app:
+                raise BridgeError("AppGlobal is not available")
+            got = self.call_address(perf["address"], "get")
+            native_pa = got.get("ptr_result") or got.get("ptr")
+            if not (isinstance(native_pa, str) and native_pa.startswith("0x")
+                    and native_pa != "0x0"):
+                raise BridgeError("PerforationParas.get() returned no native pointer")
+            perforate_result = self.call_address(
+                app["address"], "perforateModel", native_pa)
+            perforate_engine = "AppGlobal.perforateModel"
+        else:
+            if use_press_flag:
+                # The GUI mouse handler calls 0x4e70f0 immediately before
+                # GizmoController::perforate; that helper sets [gz+0x18b]=1.
+                self._write_mem(gz + 0x18b, b"\x01")
+            try:
+                Path("out/punch-native-state.json").write_text(json.dumps({
+                    "gz": hex(gz), "model_transform": hex(model_transform),
+                    "preview": hex(preview),
+                    "memory_138_1a8": self._read_mem(gz + 0x138, 0x70).hex(),
+                    "point": point, "normal": normal,
+                    "parameters": {"d1": d1, "d2": d2, "l1": l1, "l2": l2,
+                                   "keep": keep},
+                }, indent=1), encoding="utf-8")
+            except Exception:
+                pass
+            perforate_result = self.request(
+                "callptr 0x%x 0x%x" % (base + 0x4ef340, gz))
 
         lines: list[str] = []
         geom_changed = False
@@ -2134,10 +2365,11 @@ class PWSBridge:
         # Wait up to the requested timeout, but poll sparingly so the native
         # perforation worker is not raced. Positive evidence is required:
         # a new model for keep=True, or changed geometry for keep=False.
-        time.sleep(1.5)
+        time.sleep(0.05)
         deadline = time.time() + max(1.0, float(timeout_s))
-        next_check = 0.0
+        next_check = time.time() + 5.0
         while time.time() < deadline:
+            self._pump_punch_render(pump)
             tail = self._log_tail(log, offset) if log else ""
             lines = [line for line in tail.splitlines()
                      if "onModelPerforated" in line or
@@ -2162,7 +2394,7 @@ class PWSBridge:
                     else:
                         last_sig = None
                 next_check = time.time() + 1.0
-            time.sleep(0.2)
+            time.sleep(0.1)
         # Let both completion and error callbacks flush before judging.
         time.sleep(0.5)
         tail = self._log_tail(log, offset) if log else ""
@@ -2171,6 +2403,15 @@ class PWSBridge:
                  "onPerforationError" in line]
         error = any("onPerforationError" in line for line in lines)
         completed = any("onModelPerforated" in line for line in lines)
+        if completed and not keep and not geom_changed and before_geom is not None:
+            # The log can report completion before the first geometry poll.
+            # Recheck the model here so geometry_changed is not under-reported.
+            try:
+                g1 = self.geometry(int(model["id"]), include_mesh=False)
+                sig = (g1.get("vertex_count"), g1.get("triangle_count"))
+                geom_changed = sig != before_geom
+            except BridgeError:
+                pass
 
         dialog = self._failed_hole_dialog_state()
         dialog_visible = bool(dialog.get("visible"))
@@ -2186,11 +2427,18 @@ class PWSBridge:
         except BridgeError:
             progress = {"present": False, "visible": False}
 
-        native_ok = bool(perforate_result.get("ok") and perforate_result.get("result"))
+        ptr_ok = False
+        try:
+            ptr_ok = int(str(perforate_result.get("ptr", "0x0")), 16) != 0
+        except ValueError:
+            ptr_ok = False
+        native_ok = bool(perforate_result.get("ok") and
+                         (perforate_result.get("result") or ptr_ok))
         positive = bool(new_models) if keep else (geom_changed or completed)
         success = (native_ok and not error and not dialog_title and
                    not dialog_desc and positive and
                    not progress.get("visible", False))
+        self._set_pws_window_topmost(False)
         return {
             "success": success,
             "completed": completed,
@@ -2198,6 +2446,7 @@ class PWSBridge:
             "model_id": int(model["id"]),
             "model_name": model["name"],
             "surface": surface,
+            "allow_deeper_than_wall": bool(allow_deeper_than_wall),
             "point": point,
             "normal": normal,
             "model_transform": "0x%x" % model_transform,
@@ -2209,6 +2458,7 @@ class PWSBridge:
             "parameters": {"d1": d1, "d2": d2, "l1": l1, "l2": l2,
                            "keep": keep},
             "perforate_result": perforate_result,
+            "perforate_engine": perforate_engine,
             "new_models": new_models,
             "models": after,
             "log": lines[-6:],
@@ -2217,6 +2467,7 @@ class PWSBridge:
             "dialog_visible": dialog_visible,
             "progress": progress,
             "backend": "native PWS point/normal + GizmoController::perforate (no mouse)",
+            "render_pump_hwnd": "0x%x" % pump.get("hwnd", 0),
         }
 
     @_serialized

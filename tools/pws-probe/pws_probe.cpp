@@ -114,6 +114,146 @@ static size_t g_bp_block_n = 0, g_bp_params_n = 0, g_bp_other_n = 0;
 static unsigned long long g_bp_xmm3 = 0;
 static PVOID g_bp_veh = nullptr;
 
+// Diagnostic only: write a minidump when the host process hits a fatal
+// exception.  PWS 4.3.0 silently exits with 0xC0000005 during a failed
+// Punch worker run and Windows' own LocalDumps policy is not applied to it.
+struct CrashMinidumpExceptionInfo {
+    DWORD ThreadId;
+    PEXCEPTION_POINTERS ExceptionPointers;
+    BOOL ClientPointers;
+};
+
+static LONG CALLBACK crash_dump_veh(PEXCEPTION_POINTERS ep)
+{
+    if (!ep || !ep->ExceptionRecord) return EXCEPTION_CONTINUE_SEARCH;
+    DWORD code = ep->ExceptionRecord->ExceptionCode;
+    if (code != 0xC0000005 && code != 0xC0000409 &&
+        code != 0xC00000FD && code != 0xC000001D)
+        return EXCEPTION_CONTINUE_SEARCH;
+    static volatile LONG entered = 0;
+    if (InterlockedCompareExchange(&entered, 1, 0) != 0)
+        return EXCEPTION_CONTINUE_SEARCH;
+
+    wchar_t dll_path[1024] = {};
+    DWORD n = GetModuleFileNameW(g_self, dll_path, 1024);
+    if (!n || n >= 1024) return EXCEPTION_CONTINUE_SEARCH;
+    wchar_t *slash = std::wcsrchr(dll_path, L'\\');
+    if (!slash) return EXCEPTION_CONTINUE_SEARCH;
+    slash[1] = 0;
+    DWORD pid = GetCurrentProcessId();
+    wchar_t dump_path[1280] = {};
+    std::swprintf(dump_path, 1280,
+                  L"%s..\\..\\out\\crashdumps\\pws_crash_%lu.dmp", dll_path, pid);
+    wchar_t log_path[1280] = {};
+    std::swprintf(log_path, 1280,
+                  L"%s..\\..\\out\\crashdumps\\pws_crash_%lu.txt", dll_path, pid);
+
+    HMODULE dbg = LoadLibraryW(L"dbghelp.dll");
+    typedef BOOL (WINAPI *MiniDumpWriteDumpFn)(
+        HANDLE, DWORD, HANDLE, int, PVOID, PVOID, PVOID);
+    MiniDumpWriteDumpFn write_dump = dbg
+        ? (MiniDumpWriteDumpFn)GetProcAddress(dbg, "MiniDumpWriteDump") : nullptr;
+    HANDLE dump_file = CreateFileW(dump_path, GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+                                   CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    BOOL dump_ok = FALSE;
+    DWORD dump_err = 0;
+    if (dump_file != INVALID_HANDLE_VALUE && write_dump) {
+        CrashMinidumpExceptionInfo info;
+        info.ThreadId = GetCurrentThreadId();
+        info.ExceptionPointers = ep;
+        info.ClientPointers = FALSE;
+        dump_ok = write_dump(GetCurrentProcess(), pid, dump_file,
+                             0x2 /* MiniDumpWithFullMemory */,
+                             &info, nullptr, nullptr);
+        dump_err = GetLastError();
+        CloseHandle(dump_file);
+    }
+
+    HANDLE log_file = CreateFileW(log_path, GENERIC_WRITE, 0, nullptr,
+                                  CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (log_file != INVALID_HANDLE_VALUE) {
+        CONTEXT *c = ep->ContextRecord;
+        char buf[16384];
+        int len = std::snprintf(
+            buf, sizeof(buf),
+            "pid=%lu tid=%lu code=0x%08lx address=%p dump_ok=%d "
+            "dump_error=%lu dbghelp=%p write_dump=%p\r\n"
+            "rip=0x%llx rsp=0x%llx rbp=0x%llx rax=0x%llx rbx=0x%llx "
+            "rcx=0x%llx rdx=0x%llx rsi=0x%llx rdi=0x%llx "
+            "r8=0x%llx r9=0x%llx r10=0x%llx r11=0x%llx "
+            "r12=0x%llx r13=0x%llx r14=0x%llx r15=0x%llx\r\n",
+            pid, GetCurrentThreadId(), code, ep->ExceptionRecord->ExceptionAddress,
+            dump_ok ? 1 : 0, dump_err, (void *)dbg, (void *)write_dump,
+            (unsigned long long)c->Rip, (unsigned long long)c->Rsp,
+            (unsigned long long)c->Rbp, (unsigned long long)c->Rax,
+            (unsigned long long)c->Rbx, (unsigned long long)c->Rcx,
+            (unsigned long long)c->Rdx, (unsigned long long)c->Rsi,
+            (unsigned long long)c->Rdi, (unsigned long long)c->R8,
+            (unsigned long long)c->R9, (unsigned long long)c->R10,
+            (unsigned long long)c->R11, (unsigned long long)c->R12,
+            (unsigned long long)c->R13, (unsigned long long)c->R14,
+            (unsigned long long)c->R15);
+        if (len > 0) {
+            DWORD written = 0;
+            WriteFile(log_file, buf, (DWORD)len, &written, nullptr);
+        }
+        unsigned long long *stack = (unsigned long long *)(uintptr_t)c->Rsp;
+        for (int i = 0; i < 64; ++i) {
+            if (!readable_memory(stack + i, sizeof(unsigned long long))) break;
+            int s = std::snprintf(buf, sizeof(buf), "stack[%02d]=0x%016llx\r\n",
+                                  i, stack[i]);
+            DWORD written = 0;
+            if (s > 0) WriteFile(log_file, buf, (DWORD)s, &written, nullptr);
+        }
+        if (InterlockedCompareExchange(&g_bp_hit, 0, 0)) {
+            int s = std::snprintf(
+                buf, sizeof(buf),
+                "hook_hit=1 rcx=0x%llx rdx=0x%llx r8=0x%llx r9=0x%llx "
+                "arg_n=%zu\r\n",
+                g_bp_rcx, g_bp_rdx, g_bp_r8, g_bp_r9, g_bp_arg_n);
+            DWORD written = 0;
+            if (s > 0) WriteFile(log_file, buf, (DWORD)s, &written, nullptr);
+            static const char hex[] = "0123456789abcdef";
+            std::string arg_hex;
+            for (size_t i = 0; i < g_bp_arg_n && i < 0x400; ++i) {
+                arg_hex.push_back(hex[g_bp_arg[i] >> 4]);
+                arg_hex.push_back(hex[g_bp_arg[i] & 15]);
+            }
+            std::string line = "hook_arg=" + arg_hex + "\r\n";
+            WriteFile(log_file, line.data(), (DWORD)line.size(), &written, nullptr);
+            size_t text_len = 0;
+            while (text_len < g_bp_arg_n && text_len < 0x400 &&
+                   g_bp_arg[text_len] != 0)
+                ++text_len;
+            std::string text((const char *)g_bp_arg, text_len);
+            line = "hook_arg_text=" + text + "\r\n";
+            WriteFile(log_file, line.data(), (DWORD)line.size(), &written, nullptr);
+        }
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid);
+        if (snap != INVALID_HANDLE_VALUE) {
+            MODULEENTRY32W me;
+            me.dwSize = sizeof(me);
+            if (Module32FirstW(snap, &me)) {
+                do {
+                    char name[1024] = {};
+                    WideCharToMultiByte(CP_UTF8, 0, me.szModule, -1,
+                                        name, sizeof(name), nullptr, nullptr);
+                    int s = std::snprintf(
+                        buf, sizeof(buf),
+                        "module base=0x%llx size=0x%lx name=%s\r\n",
+                        (unsigned long long)(uintptr_t)me.modBaseAddr,
+                        (unsigned long)me.modBaseSize, name);
+                    DWORD written = 0;
+                    if (s > 0) WriteFile(log_file, buf, (DWORD)s, &written, nullptr);
+                } while (Module32NextW(snap, &me));
+            }
+            CloseHandle(snap);
+        }
+        CloseHandle(log_file);
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
 static void bp_snapshot(const void *src, unsigned char *dst, size_t n, size_t *out_n)
 {
     *out_n = 0;
@@ -627,7 +767,7 @@ struct CallTask {
     long long result = 0;
     int callResult = 0;
     bool done = false;
-    int rawMode = 0; // 1: bool fn(void*, int, void*, float, float), 2: bool fn(void*), 3: void* fn(void*)
+    int rawMode = 0; // 1: bool fn(void*, int, void*, float, float), 2: bool fn(void*), 3: void* fn(void*), 4: void fn(void*, void*)
     void *rawFn = nullptr;
     void *rawA = nullptr;
     void *rawB = nullptr;
@@ -670,6 +810,10 @@ static LRESULT CALLBACK probe_wndproc(HWND hwnd, UINT message, WPARAM wParam, LP
         } else if (!task->done && task->rawMode == 3) {
             typedef void *(*PtrFn)(void *);
             task->result = (long long)(uintptr_t)((PtrFn)task->rawFn)(task->rawA);
+            task->done = true;
+        } else if (!task->done && task->rawMode == 4) {
+            typedef void (*TwoPtrFn)(void *, void *);
+            ((TwoPtrFn)task->rawFn)(task->rawA, task->rawB);
             task->done = true;
         } else if (!task->done && g_metacall) {
             task->result = 0;
@@ -832,6 +976,29 @@ static std::string handle_command(const std::string &line)
         bool ok = gui_invoke(task);
         return "{\"ok\":" + std::string(ok ? "true" : "false") +
                ",\"ptr\":" + jstr(hexval((unsigned long long)task.result)) + "}";
+    }
+    if (line.rfind("callptr2 ", 0) == 0) {
+        unsigned long long fn = 0, a = 0, b = 0;
+        try {
+            std::string rest = line.substr(9);
+            size_t pos = 0;
+            fn = std::stoull(rest, &pos, 0);
+            std::string rest2 = rest.substr(pos);
+            a = std::stoull(rest2, &pos, 0);
+            b = std::stoull(rest2.substr(pos), nullptr, 0);
+        } catch (...) {
+            fn = 0;
+        }
+        if (!fn || !readable_memory((void *)(uintptr_t)fn, 1)) {
+            return "{\"ok\":false,\"error\":\"usage: callptr2 <fn> <rcx> <rdx>\"}";
+        }
+        CallTask task;
+        task.rawMode = 4;
+        task.rawFn = (void *)(uintptr_t)fn;
+        task.rawA = (void *)(uintptr_t)a;
+        task.rawB = (void *)(uintptr_t)b;
+        bool ok = gui_invoke(task);
+        return "{\"ok\":" + std::string(ok ? "true" : "false") + "}";
     }
     if (line.rfind("hookarm ", 0) == 0) {
         unsigned long long addr = 0;
@@ -2526,6 +2693,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID)
     if (reason == DLL_PROCESS_ATTACH) {
         g_self = hModule;
         DisableThreadLibraryCalls(hModule);
+        AddVectoredExceptionHandler(1, crash_dump_veh);
         HANDLE th = CreateThread(nullptr, 0, pipe_thread, nullptr, 0, nullptr);
         if (th) CloseHandle(th);
     }
