@@ -2,6 +2,23 @@
 
 Все даты по локальному времени Windows (Europe/Moscow), 2026-12-28/29.
 
+## Раунд 105 — 2026-12-31 (bool-результат perforate и диагностика gate)
+
+- `GizmoController::perforate()` возвращает `bool`, но probe отдаёт весь RAX
+  как `ptr`. Раньше bridge считал истиной любой ненулевой указатель, включая
+  мусорные старшие байты (`0x7fff…5200` при false). Теперь проверяется только
+  младший байт (`ptr & 0xff`), в результат добавлено `perforate_started`.
+  При false ожидание worker больше не выполняется впустую.
+- Перед вызовом perforate в результат добавлен read-only снимок
+  `perforate_gate_before`: `byte188`, `byte189`, `byte18a`, `byte18b`,
+  `preview_ptr`. Штатная готовность: 188=1, 189=1, 18a=0, preview≠0.
+- На восстановленном baseline `session-b5d turn 50` (обе детали после BCC
+  Hollow) повторены все 8 Punch Back и 2 Punch Cover. Все 10 завершились
+  `success=true`, `geometry_changed=true`, `onModelPerforated`, глубиной
+  2.6 мм. Один промежуточный сбой `perforate_started=false` после серии
+  операций воспроизведён; восстановление сохранённого `.pwscene` вернуло
+  рабочее состояние. Автоматический сброс этого PWS-состояния не заявлен.
+
 ## Раунд 104 — 2026-12-31 (нативный фон без TOPMOST/UIA; проверка QML-параметров)
 
 - Из `bridge.py` удалены `_set_pws_window_topmost` и все вызовы

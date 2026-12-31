@@ -2336,6 +2336,18 @@ class PWSBridge:
         # instead of starting a worker that would wait for 30 seconds and
         # then run on an empty mesh.
         pump = self._prepare_punch_render_pump()
+        # Read-only diagnostic snapshot at the actual perforate() call site.
+        # GizmoController::perforate() requires byte188!=0, byte189!=0,
+        # byte18a==0, and preview pointer !=0; otherwise it returns false
+        # without starting a worker.
+        gate_bytes = self._read_mem(gz + 0x188, 4)
+        gate_before = {
+            "byte188": gate_bytes[0],
+            "byte189": gate_bytes[1],
+            "byte18a": gate_bytes[2],
+            "byte18b": gate_bytes[3],
+            "preview_ptr": "0x%x" % self._read_u64(gz + 0x190),
+        }
         perforate_engine = "GizmoController.perforate"
         if use_left_release_raw:
             # GizmoController::onLeftBtnMouseRelease, raw entry RVA 0x4edd50.
@@ -2397,6 +2409,18 @@ class PWSBridge:
             perforate_result = self.request(
                 "callptr 0x%x 0x%x" % (base + 0x4ef340, gz))
 
+        # GizmoController::perforate() returns bool.  The probe returns the
+        # whole RAX as "ptr", so only the low byte is the boolean result; a
+        # false return can still carry stale high bits (e.g. 0x7fff...5200).
+        try:
+            perforate_ptr = int(str(perforate_result.get("ptr", "0x0")), 16)
+            ptr_ok = (perforate_ptr & 0xff) != 0
+        except ValueError:
+            perforate_ptr = 0
+            ptr_ok = False
+        native_ok = bool(perforate_result.get("ok") and
+                         (perforate_result.get("result") or ptr_ok))
+
         lines: list[str] = []
         geom_changed = False
         last_sig = None
@@ -2406,7 +2430,7 @@ class PWSBridge:
         time.sleep(0.05)
         deadline = time.time() + max(1.0, float(timeout_s))
         next_check = time.time() + 5.0
-        while time.time() < deadline:
+        while native_ok and time.time() < deadline:
             self._pump_punch_render(pump)
             tail = self._log_tail(log, offset) if log else ""
             lines = [line for line in tail.splitlines()
@@ -2465,13 +2489,6 @@ class PWSBridge:
         except BridgeError:
             progress = {"present": False, "visible": False}
 
-        ptr_ok = False
-        try:
-            ptr_ok = int(str(perforate_result.get("ptr", "0x0")), 16) != 0
-        except ValueError:
-            ptr_ok = False
-        native_ok = bool(perforate_result.get("ok") and
-                         (perforate_result.get("result") or ptr_ok))
         positive = bool(new_models) if keep else (geom_changed or completed)
         success = (native_ok and not error and not dialog_title and
                    not dialog_desc and positive and
@@ -2497,6 +2514,8 @@ class PWSBridge:
             "qml_parameters": actual_qml,
             "perforation_parameters": actual_perf,
             "perforate_result": perforate_result,
+            "perforate_started": native_ok,
+            "perforate_gate_before": gate_before,
             "perforate_engine": perforate_engine,
             "new_models": new_models,
             "models": after,
