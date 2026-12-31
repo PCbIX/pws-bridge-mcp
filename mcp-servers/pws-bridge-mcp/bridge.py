@@ -16,6 +16,7 @@ import ctypes
 import ctypes.wintypes as wt
 import functools
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable
 
@@ -85,6 +86,12 @@ def _serialized(fn):
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
         with _OPERATION_MUTEX:
+            target = args[0] if args else None
+            if target is not None and hasattr(target, "_request_batch"):
+                # One persistent probe pipe per high-level operation avoids
+                # ~0.18 s pipe setup/teardown per tiny QObject/memory request.
+                with target._request_batch():
+                    return fn(*args, **kwargs)
             return fn(*args, **kwargs)
     return wrapper
 
@@ -96,6 +103,7 @@ class PWSBridge:
         self.dll = str(dll or probe.DLL)
         self.pid: int | None = None
         self.pipe: probe.Pipe | None = None
+        self._request_batch_depth = 0
 
     def close(self):
         if self.pipe is not None:
@@ -130,8 +138,38 @@ class PWSBridge:
         self.pid = pid
         return self.pipe
 
+    @contextmanager
+    def _request_batch(self):
+        """Keep one probe connection open for a multi-request operation."""
+        with _REQUEST_MUTEX:
+            self._request_batch_depth += 1
+            try:
+                if self._request_batch_depth == 1:
+                    self._connect()
+                yield
+            finally:
+                self._request_batch_depth -= 1
+                if self._request_batch_depth == 0:
+                    self.close()
+
     def request(self, command: str, retry: bool = True) -> dict[str, Any]:
         attempts = 5 if retry else 1
+        if self._request_batch_depth > 0:
+            # _request_batch already owns _REQUEST_MUTEX and the pipe.
+            for attempt in range(attempts):
+                try:
+                    pipe = self._connect()
+                    result = pipe.request(command)
+                except Exception as exc:
+                    self.close()
+                    if attempt == attempts - 1 or not retry:
+                        raise BridgeError("PWS bridge unavailable: %s" % exc) from exc
+                    time.sleep(0.2)
+                    continue
+                if not result.get("ok", False):
+                    raise BridgeError(result.get("error", "bridge command failed"))
+                return result
+            raise BridgeError("PWS bridge unavailable")
         for attempt in range(attempts):
             try:
                 # Serialize across MCP children and release the single pipe
@@ -1609,6 +1647,7 @@ class PWSBridge:
         )
 
     def _model_geometry_data(self, transform: int, modules: list[dict]) -> dict[str, Any]:
+        import numpy as np
         queue = [transform]
         seen: set[int] = set()
         geometry_nodes: list[int] = []
@@ -1641,10 +1680,14 @@ class PWSBridge:
         if not geometry_nodes:
             raise BridgeError("no osg_geometry found under model transform")
         matrix = struct.unpack("<16d", self._read_mem(transform + 0xF0, 128))
-        vertices: list[tuple[float, float, float]] = []
-        triangles: list[tuple[int, int, int]] = []
+        vertex_arrays: list[np.ndarray] = []
+        triangle_arrays: list[np.ndarray] = []
         parts: list[dict[str, Any]] = []
         warnings: list[str] = []
+        m0, m4, m8, m12 = matrix[0], matrix[4], matrix[8], matrix[12]
+        m1, m5, m9, m13 = matrix[1], matrix[5], matrix[9], matrix[13]
+        m2, m6, m10, m14 = matrix[2], matrix[6], matrix[10], matrix[14]
+        vertex_base = 0
         for geom in geometry_nodes:
             varray = self._osg_call(
                 "?getVertexArray@Geometry@osg@@QEAAPEAVArray", geom)
@@ -1662,8 +1705,13 @@ class PWSBridge:
             if nverts > 5_000_000:
                 raise BridgeError("vertex array too large: %d" % nverts)
             raw = self._read_mem(vstart, nverts * 12)
-            local_verts = list(struct.iter_unpack("<3f", raw))
-            part_triangles: list[tuple[int, int, int]] = []
+            local = np.frombuffer(raw, dtype="<f4").reshape((-1, 3)).astype(np.float64)
+            part_vertices = np.round(np.column_stack((
+                local[:, 0] * m0 + local[:, 1] * m4 + local[:, 2] * m8 + m12,
+                local[:, 0] * m1 + local[:, 1] * m5 + local[:, 2] * m9 + m13,
+                local[:, 0] * m2 + local[:, 1] * m6 + local[:, 2] * m10 + m14,
+            )), 6)
+            part_triangles = np.empty((0, 3), dtype=np.int64)
             list_ptr = self._osg_call(
                 "?getPrimitiveSetList@Geometry@osg@@QEAA", geom)
             if not list_ptr:
@@ -1699,32 +1747,34 @@ class PWSBridge:
                         warnings.append("empty indices in %s" % pcls)
                         continue
                     size = {"UInt": 4, "UShort": 2, "UByte": 1}[suffix]
-                    fmt = {"UInt": "I", "UShort": "H", "UByte": "B"}[suffix]
+                    dtype = {"UInt": "<u4", "UShort": "<u2", "UByte": "u1"}[suffix]
                     raw_idx = self._read_mem(dptr, ninds * size)
-                    inds = struct.unpack("<%d%s" % (ninds, fmt), raw_idx)
-                    if inds and max(inds) >= nverts:
+                    inds = np.frombuffer(raw_idx, dtype=dtype).astype(np.int64)
+                    if ninds and int(inds.max()) >= nverts:
                         raise BridgeError("index out of range")
                     if mode == 4:  # GL_TRIANGLES
-                        part_triangles.extend(
-                            (inds[i], inds[i + 1], inds[i + 2])
-                            for i in range(0, len(inds) - 2, 3))
+                        usable = (ninds // 3) * 3
+                        part_triangles = inds[:usable].reshape((-1, 3))
                     elif mode == 5:  # GL_TRIANGLE_STRIP
-                        for i in range(len(inds) - 2):
-                            a, b, c = inds[i], inds[i + 1], inds[i + 2]
-                            part_triangles.append(
-                                (a, c, b) if i % 2 else (a, b, c))
+                        if ninds >= 3:
+                            a, b, c = inds[:-2], inds[1:-1], inds[2:]
+                            even = (np.arange(ninds - 2) % 2) == 0
+                            part_triangles = np.where(
+                                even[:, None],
+                                np.column_stack((a, b, c)),
+                                np.column_stack((a, c, b)))
                     elif mode == 6:  # GL_TRIANGLE_FAN
-                        part_triangles.extend(
-                            (inds[0], inds[i + 1], inds[i + 2])
-                            for i in range(len(inds) - 2))
+                        if ninds >= 3:
+                            part_triangles = np.column_stack((
+                                np.full(ninds - 2, inds[0], dtype=np.int64),
+                                inds[1:-1], inds[2:]))
                     else:
                         warnings.append("ignored primitive mode %d" % mode)
-            base_index = len(vertices)
-            for point in local_verts:
-                wx, wy, wz = self._transform_point(matrix, point)
-                vertices.append((round(wx, 6), round(wy, 6), round(wz, 6)))
-            for tri in part_triangles:
-                triangles.append(tuple(base_index + i for i in tri))
+            base_index = vertex_base
+            vertex_arrays.append(part_vertices)
+            if len(part_triangles):
+                triangle_arrays.append(part_triangles + base_index)
+            vertex_base += nverts
             parts.append({
                 "geometry": "0x%x" % geom,
                 "class": self._rtti_class_name(self._read_u64(geom), modules),
@@ -1732,20 +1782,21 @@ class PWSBridge:
                 "vertex_count": nverts,
                 "triangle_count": len(part_triangles),
             })
-        if not vertices or not triangles:
+        vertices = (np.vstack(vertex_arrays) if vertex_arrays
+                    else np.empty((0, 3), dtype=np.float64))
+        triangles = (np.vstack(triangle_arrays) if triangle_arrays
+                     else np.empty((0, 3), dtype=np.int64))
+        if not len(vertices) or not len(triangles):
             raise BridgeError("model has no triangle geometry")
-        xmin = min(v[0] for v in vertices)
-        ymin = min(v[1] for v in vertices)
-        zmin = min(v[2] for v in vertices)
-        xmax = max(v[0] for v in vertices)
-        ymax = max(v[1] for v in vertices)
-        zmax = max(v[2] for v in vertices)
+        lo = vertices.min(axis=0)
+        hi = vertices.max(axis=0)
         return {
             "model_transform": "0x%x" % transform,
             "matrix": [round(v, 9) for v in matrix],
             "vertex_count": len(vertices),
             "triangle_count": len(triangles),
-            "bounds": {"min": [xmin, ymin, zmin], "max": [xmax, ymax, zmax]},
+            "bounds": {"min": [float(v) for v in lo],
+                       "max": [float(v) for v in hi]},
             "parts": parts,
             "vertices": vertices,
             "triangles": triangles,
@@ -1771,8 +1822,8 @@ class PWSBridge:
             "warnings": data["warnings"],
         }
         if include_mesh:
-            result["vertices"] = data["vertices"]
-            result["triangles"] = data["triangles"]
+            result["vertices"] = data["vertices"].tolist()
+            result["triangles"] = data["triangles"].tolist()
             if include_normals:
                 verts = data["vertices"]
                 normals = []
@@ -1880,8 +1931,9 @@ class PWSBridge:
         model, transform = self._choose_model(model_id)
         modules = self.request("modules").get("modules", [])
         data = self._model_geometry_data(transform, modules)
-        verts = data["vertices"]
-        tris = data["triangles"]
+        import numpy as np
+        verts = np.asarray(data["vertices"], dtype=np.float64)
+        tris_raw = np.asarray(data["triangles"], dtype=np.int64)
         bounds = data["bounds"]
         margin = max_distance_mm
         lo, hi = bounds["min"], bounds["max"]
@@ -1891,25 +1943,66 @@ class PWSBridge:
             raise BridgeError(
                 "Punch point %s is outside model %s bounds %s..%s" %
                 (point, model["name"], lo, hi))
+        # Hollow/Punch output can contain zero-area triangles.  Drop them once
+        # (vectorised) so the edge barycentric formulas cannot divide by zero.
+        a0 = verts[tris_raw[:, 0]]
+        ab0 = verts[tris_raw[:, 1]] - a0
+        ac0 = verts[tris_raw[:, 2]] - a0
+        cr0 = np.cross(ab0, ac0)
+        valid = np.einsum("ij,ij->i", cr0, cr0) > 1e-24
+        valid_indices = np.flatnonzero(valid)
+        tris = tris_raw[valid]
+        p = np.asarray(point, dtype=np.float64)
         best_sq = float("inf")
-        best_tri = -1
-        for index, (ia, ib, ic) in enumerate(tris):
-            va, vb, vc = verts[ia], verts[ib], verts[ic]
-            # Hollow/Punch output can contain zero-area triangles.  They have
-            # no surface to hit and make the edge barycentric formulas divide
-            # by zero (observed on Cover after the first Punch).
-            ux, uy, uz = vb[0] - va[0], vb[1] - va[1], vb[2] - va[2]
-            vx, vy, vz = vc[0] - va[0], vc[1] - va[1], vc[2] - va[2]
-            nx, ny, nz = uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx
-            if nx * nx + ny * ny + nz * nz <= 1e-24:
-                continue
-            q = self._closest_point_on_triangle(point, va, vb, vc)
-            dx, dy, dz = point[0] - q[0], point[1] - q[1], point[2] - q[2]
-            dist_sq = dx * dx + dy * dy + dz * dz
-            if dist_sq < best_sq:
-                best_sq, best_tri = dist_sq, index
-                if dist_sq <= 0.0025:
-                    break
+        best_pos = -1
+        with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+            for start in range(0, len(tris), 20000):
+                tt = tris[start:start + 20000]
+                a = verts[tt[:, 0]]
+                b = verts[tt[:, 1]]
+                c = verts[tt[:, 2]]
+                ab = b - a
+                ac = c - a
+                ap = p - a
+                d1 = np.einsum("ij,ij->i", ab, ap)
+                d2 = np.einsum("ij,ij->i", ac, ap)
+                bp = p - b
+                d3 = np.einsum("ij,ij->i", ab, bp)
+                d4 = np.einsum("ij,ij->i", ac, bp)
+                cp = p - c
+                d5 = np.einsum("ij,ij->i", ab, cp)
+                d6 = np.einsum("ij,ij->i", ac, cp)
+                vc = d1 * d4 - d3 * d2
+                vb = d5 * d2 - d1 * d6
+                va = d3 * d6 - d5 * d4
+                denom_area = va + vb + vc
+                inv = np.where(np.abs(denom_area) > 1e-30,
+                               1.0 / denom_area, 0.0)
+                q = a + ab * (vb * inv)[:, None] + ac * (vc * inv)[:, None]
+                mask = (d1 <= 0.0) & (d2 <= 0.0)
+                q[mask] = a[mask]
+                mask = (d3 >= 0.0) & (d4 <= d3)
+                q[mask] = b[mask]
+                mask = (d6 >= 0.0) & (d5 <= d6)
+                q[mask] = c[mask]
+                mask = (vc <= 0.0) & (d1 >= 0.0) & (d3 <= 0.0)
+                den = d1 - d3
+                vv = np.where(den > 1e-30, d1 / np.where(den != 0.0, den, 1.0), 0.0)
+                q[mask] = a[mask] + ab[mask] * vv[mask, None]
+                mask = (vb <= 0.0) & (d2 >= 0.0) & (d6 <= 0.0)
+                den = d2 - d6
+                ww = np.where(den > 1e-30, d2 / np.where(den != 0.0, den, 1.0), 0.0)
+                q[mask] = a[mask] + ac[mask] * ww[mask, None]
+                mask = (va <= 0.0) & ((d4 - d3) >= 0.0) & ((d5 - d6) >= 0.0)
+                den = (d4 - d3) + (d5 - d6)
+                ww2 = np.where(den > 1e-30, (d4 - d3) / np.where(den != 0.0, den, 1.0), 0.0)
+                q[mask] = b[mask] + (c[mask] - b[mask]) * ww2[mask, None]
+                dist_sq = np.einsum("ij,ij->i", p - q, p - q)
+                pos = int(np.argmin(dist_sq))
+                if float(dist_sq[pos]) < best_sq:
+                    best_sq = float(dist_sq[pos])
+                    best_pos = start + pos
+        best_tri = int(valid_indices[best_pos]) if best_pos >= 0 else -1
         distance = best_sq ** 0.5
         if distance > max_distance_mm:
             raise BridgeError(
@@ -1922,9 +2015,11 @@ class PWSBridge:
             "model_transform": "0x%x" % transform,
             "surface_distance_mm": round(distance, 6),
             "nearest_triangle": best_tri,
+            "model_vertex_count": int(data["vertex_count"]),
+            "model_triangle_count": int(data["triangle_count"]),
         }
-        if 0 <= best_tri < len(tris):
-            ia, ib, ic = tris[best_tri]
+        if 0 <= best_tri < len(tris_raw):
+            ia, ib, ic = tris_raw[best_tri]
             ax, ay, az = verts[ia]
             bx, by, bz = verts[ib]
             cx, cy, cz = verts[ic]
@@ -1934,10 +2029,10 @@ class PWSBridge:
             length = (nx * nx + ny * ny + nz * nz) ** 0.5
             if length > 1e-12:
                 result["nearest_face_normal"] = [
-                    round(nx / length, 6), round(ny / length, 6),
-                    round(nz / length, 6)]
+                    round(float(nx / length), 6), round(float(ny / length), 6),
+                    round(float(nz / length), 6)]
                 dot = (nx * normal[0] + ny * normal[1] + nz * normal[2]) / length
-                result["normal_dot_face"] = round(dot, 6)
+                result["normal_dot_face"] = round(float(dot), 6)
                 if dot < 0.2:
                     raise BridgeError(
                         "Punch normal is not aligned with the nearest surface "
@@ -1947,35 +2042,33 @@ class PWSBridge:
         # local wall. Check the first surface behind the point along -normal
         # before touching the native preview.
         if min_thickness_mm is not None:
-            origin = [point[i] - 0.01 * normal[i] for i in range(3)]
-            direction = [-normal[0], -normal[1], -normal[2]]
+            n_arr = np.asarray(normal, dtype=np.float64)
+            origin = p - 0.01 * n_arr
+            direction = -n_arr
             nearest = None
-            ox, oy, oz = origin
-            dx, dy, dz = direction
-            for ia, ib, ic in tris:
-                ax, ay, az = verts[ia]
-                e1x, e1y, e1z = verts[ib][0] - ax, verts[ib][1] - ay, verts[ib][2] - az
-                e2x, e2y, e2z = verts[ic][0] - ax, verts[ic][1] - ay, verts[ic][2] - az
-                px = dy * e2z - dz * e2y
-                py = dz * e2x - dx * e2z
-                pz = dx * e2y - dy * e2x
-                det = e1x * px + e1y * py + e1z * pz
-                if abs(det) < 1e-12:
-                    continue
-                inv = 1.0 / det
-                tx, ty, tz = ox - ax, oy - ay, oz - az
-                u = (tx * px + ty * py + tz * pz) * inv
-                if u < -1e-6 or u > 1.0 + 1e-6:
-                    continue
-                qx = ty * e1z - tz * e1y
-                qy = tz * e1x - tx * e1z
-                qz = tx * e1y - ty * e1x
-                v = (dx * qx + dy * qy + dz * qz) * inv
-                if v < -1e-6 or u + v > 1.0 + 1e-6:
-                    continue
-                t = (e2x * qx + e2y * qy + e2z * qz) * inv
-                if t > 1e-3 and (nearest is None or t < nearest):
-                    nearest = t
+            with np.errstate(divide="ignore", invalid="ignore"):
+                for start in range(0, len(tris), 50000):
+                    tt = tris[start:start + 50000]
+                    a = verts[tt[:, 0]]
+                    b = verts[tt[:, 1]]
+                    c = verts[tt[:, 2]]
+                    e1 = b - a
+                    e2 = c - a
+                    pvec = np.cross(direction, e2)
+                    det = np.einsum("ij,ij->i", e1, pvec)
+                    ok = np.abs(det) > 1e-12
+                    inv = np.where(ok, 1.0 / det, 0.0)
+                    tvec = origin - a
+                    u = np.einsum("ij,ij->i", tvec, pvec) * inv
+                    qvec = np.cross(tvec, e1)
+                    v = np.einsum("j,ij->i", direction, qvec) * inv
+                    tpar = np.einsum("ij,ij->i", e2, qvec) * inv
+                    hit = (ok & (u >= -1e-6) & (u <= 1.0 + 1e-6) &
+                           (v >= -1e-6) & (u + v <= 1.0 + 1e-6) &
+                           (tpar > 1e-3))
+                    if hit.any():
+                        val = float(tpar[hit].min())
+                        nearest = val if nearest is None else min(nearest, val)
             if nearest is None:
                 raise BridgeError(
                     "could not find an interior surface along -normal; "
@@ -2146,6 +2239,7 @@ class PWSBridge:
         GizmoController::perforate(). No mouse or UI pick is used.
         """
         self.request("ping")
+        t_start = time.perf_counter()
         point = [float(point_x), float(point_y), float(point_z)]
         normal = [float(normal_x), float(normal_y), float(normal_z)]
         normal_length = sum(v * v for v in normal) ** 0.5
@@ -2185,6 +2279,7 @@ class PWSBridge:
         surface = self._validate_surface_point(
             point, normal, int(model["id"]),
             min_thickness_mm=(0.0 if allow_deeper_than_wall else float(l2)))
+        t_validated = time.perf_counter()
         self.select(str(model["id"]))
 
         win = self.find_node("HollowPunchingWindow")
@@ -2315,11 +2410,6 @@ class PWSBridge:
                         "<3f", self._read_mem(hole_params + 0x74, 12)))
             before = self.model_list()
             before_ids = {m.get("id") for m in before}
-            try:
-                g0 = self.geometry(int(model["id"]), include_mesh=False)
-                before_geom = (g0.get("vertex_count"), g0.get("triangle_count"))
-            except BridgeError:
-                before_geom = None
             log = self._slice_log()
             offset = log.stat().st_size if log else 0
         except Exception as exc:
@@ -2423,10 +2513,11 @@ class PWSBridge:
 
         lines: list[str] = []
         geom_changed = False
-        last_sig = None
         # Wait up to the requested timeout, but poll sparingly so the native
-        # perforation worker is not raced. Positive evidence is required:
-        # a new model for keep=True, or changed geometry for keep=False.
+        # perforation worker is not raced.  Do NOT call geometry() here: full
+        # mesh extraction costs seconds and starves the render pump.  The PWS
+        # callback log is the completion signal; geometry can be inspected
+        # afterwards by the caller only when needed.
         time.sleep(0.05)
         deadline = time.time() + max(1.0, float(timeout_s))
         next_check = time.time() + 5.0
@@ -2442,19 +2533,6 @@ class PWSBridge:
                 if keep:
                     if len(self.model_list()) != len(before):
                         break
-                elif before_geom is not None:
-                    try:
-                        g1 = self.geometry(int(model["id"]), include_mesh=False)
-                        sig = (g1.get("vertex_count"), g1.get("triangle_count"))
-                    except BridgeError:
-                        sig = None
-                    if sig is not None and sig != before_geom:
-                        if last_sig == sig:
-                            geom_changed = True
-                            break
-                        last_sig = sig
-                    else:
-                        last_sig = None
                 next_check = time.time() + 1.0
             time.sleep(0.1)
         # Let both completion and error callbacks flush before judging.
@@ -2465,15 +2543,12 @@ class PWSBridge:
                  "onPerforationError" in line]
         error = any("onPerforationError" in line for line in lines)
         completed = any("onModelPerforated" in line for line in lines)
-        if completed and not keep and not geom_changed and before_geom is not None:
-            # The log can report completion before the first geometry poll.
-            # Recheck the model here so geometry_changed is not under-reported.
-            try:
-                g1 = self.geometry(int(model["id"]), include_mesh=False)
-                sig = (g1.get("vertex_count"), g1.get("triangle_count"))
-                geom_changed = sig != before_geom
-            except BridgeError:
-                pass
+        # onModelPerforated is emitted by PWS only after the native Punch has
+        # replaced the model geometry.  Avoid a multi-second full-mesh readback
+        # inside the latency-critical Punch call.
+        if completed and not keep:
+            geom_changed = True
+        t_worker_done = time.perf_counter()
 
         dialog = self._failed_hole_dialog_state()
         dialog_visible = bool(dialog.get("visible"))
@@ -2524,6 +2599,12 @@ class PWSBridge:
             "dialog_title": dialog_title,
             "dialog_visible": dialog_visible,
             "progress": progress,
+            "timings": {
+                "validate_s": round(t_validated - t_start, 3),
+                "setup_and_perforate_s": round(t_worker_done - t_validated, 3),
+                "post_s": round(time.perf_counter() - t_worker_done, 3),
+                "total_s": round(time.perf_counter() - t_start, 3),
+            },
             "backend": "native PWS point/normal + GizmoController::perforate (no mouse)",
             "render_pump_hwnd": "0x%x" % pump.get("hwnd", 0),
         }

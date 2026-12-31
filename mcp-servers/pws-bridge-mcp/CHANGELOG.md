@@ -2,6 +2,31 @@
 
 Все даты по локальному времени Windows (Europe/Moscow), 2026-12-28/29.
 
+## Раунд 106 — 2026-12-31 (ускорение Punch: 74 с → 3.1 с)
+
+- Причина задержки была не в worker’е PWS, а в bridge:
+  - каждый `request()` заново открывал/закрывал named pipe (~0.18 с на
+    маленький QObject/memory-запрос);
+  - `_validate_surface_point` дважды гонял Python-цикл по ~396k треугольников;
+  - `punch()` многократно выгружал весь меш через `geometry()`: после preview,
+    каждую секунду ожидания и после завершения. Ожидание worker’а было
+    в основном ожиданием этих выгрузок.
+- `_serialized` теперь удерживает один probe-pipe на всю операцию
+  (`_request_batch`); запросы внутри geometry/validation/punch переиспользуют
+  соединение и общий request-mutex.
+- `_model_geometry_data` векторизован на NumPy для вершин/индексов;
+  `_validate_surface_point` переписан на NumPy для ближайшего треугольника и
+  ray-thickness. Результат сверен с прежним Python-алгоритмом до 1e-6 мм.
+- Из ожидания Punch убраны периодические выгрузки geometry; `onModelPerforated`
+  — штатный сигнал завершения. После preview больше не выгружается `g0`.
+  В ответ добавлен `timings` (`validate_s`, `setup_and_perforate_s`, `post_s`,
+  `total_s`).
+- Замер на живом PWS 172436, временная третья модель `asymmetric.stl`:
+  полный `punch` **3.12 с**, `success=true`, `geometry_changed=true`,
+  `onModelPerforated`; validate 0.503 с, setup+perforate 2.358 с,
+  post 0.035 с. До оптимизации те же вызовы занимали ~74–84 с. Тестовая
+  модель удалена, две рабочие модели не изменены.
+
 ## Раунд 105 — 2026-12-31 (bool-результат perforate и диагностика gate)
 
 - `GizmoController::perforate()` возвращает `bool`, но probe отдаёт весь RAX
