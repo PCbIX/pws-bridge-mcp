@@ -639,5 +639,31 @@ def pw_punch(point_x: float, point_y: float, point_z: float,
                                 allow_deeper_than_wall=allow_deeper_than_wall))
 
 
+@mcp.tool()
+@_batched_tool
+def pw_history() -> str:
+    """Read PWS's native undo/redo state without changing the scene.
+
+    Returns can_undo/can_redo, undo_text/redo_text, undo_limit, the active
+    QUndoStack and all QUndoStack objects, plus the command_manager/AppGlobal
+    addresses used by the bridge.
+    """
+    return _json(bridge().history())
+
+
+@mcp.tool()
+@_serialized_tool
+def pw_undo(steps: int = 1, timeout_s: float = 30.0) -> str:
+    """Undo the last native PWS action(s) through command_manager::undo()."""
+    return _json(bridge().undo(steps, timeout_s))
+
+
+@mcp.tool()
+@_serialized_tool
+def pw_redo(steps: int = 1, timeout_s: float = 30.0) -> str:
+    """Redo the next native PWS action(s) through command_manager::redo()."""
+    return _json(bridge().redo(steps, timeout_s))
+
+
 if __name__ == "__main__":
     mcp.run(transport="stdio")

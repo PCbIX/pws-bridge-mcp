@@ -34,6 +34,8 @@ the in-process QObject bridge is the control channel.
 | `pw_punch` | parametric Punch from a world-space surface point + outward normal + D1/D2/L1/L2/Keep; optional `model_id` for multi-model plates; validates the point and local wall thickness (requires >= L2 + 0.05 mm); native `GizmoController::perforate()`, no mouse. Verified on solid/pre-hollowed STL and PWS-Hollow; see recipe below. |
 | `pw_repair` | `AppGlobal.fixModelByIds(QList<int>)` |
 | `pw_support` | `QmlSupport.genAutoSupport`; `script` applies factory `Light/Medium/Heavy` (70 fields from support_config.json), `support_angle` writes `SupportAnchors.criticalAngle.currentValue`, `platform_only` sets `autoSupportType` |
+| `pw_history` | read-only native history: active `QUndoStack` (`canUndo`, `canRedo`, `undoText`, `redoText`, `undoLimit`), `command_manager`/`AppGlobal` addresses and all stacks |
+| `pw_undo`, `pw_redo` | native `command_manager::undo()` / `redo()` with `steps` (default 1), `canUndo`/`canRedo` guards, and `before`/`after` stack summaries; never touches the GUI or mouse |
 | `pw_printer`, `pw_resins`, `pw_resin` | printer profile and factory resin data |
 | `pw_print_settings` | active factory resin preset/printer profile + live `PrintOptionsConfig` machine option flags and definitions (via JSON serialization of QVariant) |
 | `pw_env`, `pw_scan` | bridge diagnostics; structured QObject/controller inventory |
@@ -43,17 +45,18 @@ the in-process QObject bridge is the control channel.
 | `pw_screenshot` | **camera snapshot** from `PhotonFrameBufferObject.modelPrevImage`/`prevSceneImage` QImage (800x600 plate render), not desktop screenshot |
 | `pw_recovery` | controls the in-app Scene File modal after an unexpected exit (`status`/`restore`/`cancel`); `restore` also auto-passes the following Open Scene dialog with Discard |
 | `pw_open_scene` | controls the Open Scene printer-configuration dialog (`status`/`discard`/`add` + OK) |
-| `pw_slice`, `pw_save_slice` | `QmlSlice.ClickSliceButton` direct call with a Slice Plate button fallback (compatibility); native Save to Disk dialog for the output file |
+| `pw_slice`, `pw_save_slice` | `QmlSlice.ClickSliceButton` direct call with a Slice Plate button fallback (compatibility); if `SupportModelCheckWindow` appears, selects **No, Direct Slicing** via `directSlicing()` (never implicit `ok()`/auto-support); native Save to Disk dialog for the output file |
 | `pw_check_slice` | UVtools |
 
 Verified on `tests/models/asymmetric.stl`: import returned `{id, name, address,
 class: ModelData}`, clear returned `[]`, re-open returned one model. PWS stayed alive.
 
 The probe exposes one named pipe. DSH can start several stdio MCP children
-(one per session/preset), so `bridge.request()` serializes probe access through
-a Windows named mutex (`Local\pws_bridge_probe_request_v1`) and closes the pipe
-handle immediately after every request. Concurrent MCP sessions can therefore
-share one running PWS instance without one session holding the pipe forever.
+(one per session/preset), so bridge access is serialized with Windows named
+mutexes. High-level operations (`@_serialized`) hold one persistent probe pipe
+for the whole operation (`_request_batch`); small requests inside geometry,
+validation and Punch reuse that pipe. MCP tool wrappers use the same
+`operation_guard → _request_batch` order for deterministic concurrency.
 
 `LeftPanelManager` is not a QML tree node in a fresh PWS 4.3.0 process; QML
 reaches it through the `qmlViewManager.leftPanelManager` singleton. The bridge

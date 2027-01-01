@@ -2,6 +2,25 @@
 
 Все даты по локальному времени Windows (Europe/Moscow), 2026-12-28/29.
 
+## Раунд 110 — 2027-01-02 (нативные pw_history / pw_undo / pw_redo)
+
+- Добавлены MCP tools `pw_history`, `pw_undo`, `pw_redo`.
+- `bridge.history()` читает нативный `command_manager`/`AppGlobal` и все
+  `QUndoStack`: `canUndo/canRedo`, `undoText/redoText`, `undoLimit`, active
+  stack. Ничего не меняет; оформлен как serialized read.
+- `bridge.undo(steps=1, timeout_s=30)` / `redo(...)` проверяют `canUndo` /
+  `canRedo` до каждого шага, вызывают `command_manager::undo()/redo()` на
+  GUI-потоке и возвращают `before`/`after`, `performed_steps`, `calls`,
+  `elapsed_s`. Пустой стек — явный `success=false` с ошибкой, без изменения
+  сцены.
+- Проверено на живом PWS 170648: `history()` 0.276 с; undo реально изменил
+  геометрию Back (197 688/398 486 → 197 602/398 310), redo вернул её ровно
+  (197 688/398 486). Два шага `undo(2)` → 197 515/398 132, затем `redo(2)`
+  → снова 197 688/398 486.
+- `steps=0` и пустой стек возвращают `success=false` без вызова PWS-команд.
+  MCP tools используют `_batched_tool` (history) и `_serialized_tool`
+  (undo/redo), каждый ответ содержит `pws_state`.
+
 ## Раунд 109 — 2027-01-02 (pw_slice больше не добавляет поддержки скрытно)
 
 - `slice()` при появлении `SupportModelCheckWindow` вызывал `prompt.ok()`, то

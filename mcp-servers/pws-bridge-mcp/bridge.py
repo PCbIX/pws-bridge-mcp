@@ -2795,6 +2795,146 @@ class PWSBridge:
             "model_ids": [int(m["id"]) for m in selected],
         }
 
+    @staticmethod
+    def _history_bool(value: Any) -> bool:
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, (int, float)):
+            return bool(value)
+        return str(value).strip().lower() in ("1", "true", "yes", "on")
+
+    def _history_state(self) -> dict[str, Any]:
+        """Read PWS's native command_manager / QUndoStack state."""
+        nodes = self.request("tree").get("nodes", [])
+        app = next((n for n in nodes
+                    if n.get("class", "").startswith("AppGlobal")), None)
+        manager = next((n for n in nodes
+                        if n.get("class", "").startswith("command_manager")), None)
+        stacks: list[dict[str, Any]] = []
+        for node in nodes:
+            if not node.get("class", "").startswith("QUndoStack"):
+                continue
+            address = node["address"]
+            def read(name: str) -> Any:
+                try:
+                    return self.property(address, name).get("value")
+                except BridgeError:
+                    return None
+            limit = read("undoLimit")
+            try:
+                limit = int(limit) if limit is not None else None
+            except (TypeError, ValueError):
+                limit = None
+            stacks.append({
+                "address": address,
+                "active": self._history_bool(read("active")),
+                "can_undo": self._history_bool(read("canUndo")),
+                "can_redo": self._history_bool(read("canRedo")),
+                "undo_text": str(read("undoText") or ""),
+                "redo_text": str(read("redoText") or ""),
+                "undo_limit": limit,
+            })
+        active = next((s for s in stacks if s["active"]), None)
+        if active is None and stacks:
+            active = stacks[0]
+        cm_can_undo = self._history_bool(
+            self.property(manager["address"], "bCanUndo").get("value")) if manager else False
+        cm_can_redo = self._history_bool(
+            self.property(manager["address"], "bCanRedo").get("value")) if manager else False
+        can_undo = active["can_undo"] if active else cm_can_undo
+        can_redo = active["can_redo"] if active else cm_can_redo
+        return {
+            "can_undo": bool(can_undo),
+            "can_redo": bool(can_redo),
+            "undo_text": active["undo_text"] if active else "",
+            "redo_text": active["redo_text"] if active else "",
+            "undo_limit": active["undo_limit"] if active else None,
+            "active_stack": active["address"] if active else None,
+            "command_manager": manager["address"] if manager else None,
+            "app_global": app["address"] if app else None,
+            "stacks": stacks,
+        }
+
+    @staticmethod
+    def _history_summary(state: dict[str, Any]) -> dict[str, Any]:
+        return {key: state.get(key) for key in (
+            "can_undo", "can_redo", "undo_text", "redo_text",
+            "undo_limit", "active_stack")}
+
+    @_serialized
+    def history(self) -> dict[str, Any]:
+        """Read the native PWS undo/redo stacks without changing anything."""
+        return self._history_state()
+
+    def _history_step(self, action: str, steps: int, timeout_s: float) -> dict[str, Any]:
+        import time as _time
+        if action not in ("undo", "redo"):
+            raise BridgeError("history action must be undo or redo")
+        try:
+            steps = int(steps)
+        except (TypeError, ValueError):
+            raise BridgeError("steps must be a positive integer")
+        before = self._history_state()
+        if steps < 1:
+            return {"success": False, "action": action, "error": "steps must be >= 1",
+                    "requested_steps": steps, "performed_steps": 0,
+                    "before": self._history_summary(before),
+                    "after": self._history_summary(before)}
+        flag = "can_undo" if action == "undo" else "can_redo"
+        if not before[flag]:
+            return {"success": False, "action": action,
+                    "error": "nothing to %s (%s=false)" % (action, flag),
+                    "requested_steps": steps, "performed_steps": 0,
+                    "before": self._history_summary(before),
+                    "after": self._history_summary(before)}
+        target = before.get("command_manager") or before.get("app_global")
+        if not target:
+            raise BridgeError("PWS command_manager/AppGlobal is not available")
+        started = _time.perf_counter()
+        calls: list[dict[str, Any]] = []
+        performed = 0
+        for index in range(steps):
+            state = self._history_state()
+            if not state[flag]:
+                break
+            result = self.call_address(target, action)
+            calls.append({
+                "step": index + 1,
+                "ok": bool(result.get("ok")),
+                "call_result": result.get("callResult"),
+            })
+            performed += 1
+            # Stack changes are performed on the GUI thread; give geometry/UI
+            # consumers one short tick before the next step or final readback.
+            _time.sleep(0.15)
+        deadline = _time.time() + max(0.1, float(timeout_s))
+        while _time.time() < deadline:
+            progress = self._progress_state()
+            if not progress.get("visible", False):
+                break
+            _time.sleep(0.1)
+        after = self._history_state()
+        elapsed = _time.perf_counter() - started
+        return {
+            "success": performed == steps,
+            "action": action,
+            "requested_steps": steps,
+            "performed_steps": performed,
+            "exhausted": performed < steps,
+            "before": self._history_summary(before),
+            "after": self._history_summary(after),
+            "calls": calls,
+            "elapsed_s": round(elapsed, 3),
+        }
+
+    @_serialized
+    def undo(self, steps: int = 1, timeout_s: float = 30.0) -> dict[str, Any]:
+        return self._history_step("undo", steps, timeout_s)
+
+    @_serialized
+    def redo(self, steps: int = 1, timeout_s: float = 30.0) -> dict[str, Any]:
+        return self._history_step("redo", steps, timeout_s)
+
     @_serialized
     def legacy_punch(self, face_id: int, x: float | None = None, y: float | None = None,
                      z: float | None = None, angle: float | None = None,
