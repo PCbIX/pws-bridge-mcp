@@ -1579,19 +1579,19 @@ class PWSBridge:
                 return model, transforms[index]
         raise BridgeError("model id %s not found" % model_id)
 
-    def _osg_export_table(self) -> tuple[int, dict[str, int]]:
-        """Return (module base, {mangled export name: RVA}) for osg161-osg.dll."""
+    def _module_export_table(self, module_name: str) -> tuple[int, dict[str, int]]:
+        """Return (module base, {mangled export name: RVA}) for a loaded DLL."""
         mods = self.request("modules").get("modules", [])
         mod = next((m for m in mods
-                    if str(m.get("name", "")).lower() == "osg161-osg.dll"), None)
+                    if str(m.get("name", "")).lower() == module_name.lower()), None)
         if not mod:
-            raise BridgeError("osg161-osg.dll is not loaded")
+            raise BridgeError("%s is not loaded" % module_name)
         base = int(str(mod["base"]), 16)
         path = str(mod["path"])
-        cache = getattr(self, "_osg_export_cache", None)
+        cache = getattr(self, "_module_export_cache", None)
         if cache is None:
             cache = {}
-            self._osg_export_cache = cache
+            self._module_export_cache = cache
         if path in cache:
             return base, cache[path]
         data = Path(path).read_bytes()
@@ -1619,14 +1619,14 @@ class PWSBridge:
         if export_rva:
             eo = file_offset(export_rva)
             if eo is None:
-                raise BridgeError("bad OSG export directory")
+                raise BridgeError("bad export directory in %s" % module_name)
             nfunc, nname, af, an, ao = struct.unpack_from(
                 "<IIIII", data, eo + 20)
             no = file_offset(an)
             fo = file_offset(af)
             oo = file_offset(ao)
             if no is None or fo is None or oo is None:
-                raise BridgeError("bad OSG export tables")
+                raise BridgeError("bad export tables in %s" % module_name)
             for index in range(nname):
                 nr = struct.unpack_from("<I", data, no + 4 * index)[0]
                 o = file_offset(nr)
@@ -1639,6 +1639,27 @@ class PWSBridge:
                     "<I", data, fo + 4 * ordinal)[0]
         cache[path] = table
         return base, table
+
+    def _osg_export_table(self) -> tuple[int, dict[str, int]]:
+        return self._module_export_table("osg161-osg.dll")
+
+    def _qt_undo_export_table(self) -> tuple[int, dict[str, int]]:
+        return self._module_export_table("Qt6Gui.dll")
+
+    def _undo_stack_position(self, stack_address: str) -> dict[str, int]:
+        """Exact native QUndoStack::index()/count(), used for per-step change."""
+        base, table = self._qt_undo_export_table()
+        result: dict[str, int] = {}
+        for key, symbol in (
+                ("index", "?index@QUndoStack@@QEBAHXZ"),
+                ("count", "?count@QUndoStack@@QEBAHXZ")):
+            rva = table.get(symbol)
+            if rva is None:
+                raise BridgeError("QUndoStack::%s export is unavailable" % key)
+            reply = self.request("callptr 0x%x 0x%x" %
+                                 (base + rva, int(stack_address, 16)))
+            result[key] = int(str(reply.get("ptr", "0x0")), 16)
+        return result
 
     def _osg_call(self, name_or_prefix: str, obj: int) -> int:
         base, table = self._osg_export_table()
@@ -2825,6 +2846,10 @@ class PWSBridge:
                 limit = int(limit) if limit is not None else None
             except (TypeError, ValueError):
                 limit = None
+            try:
+                position = self._undo_stack_position(address)
+            except BridgeError:
+                position = {"index": None, "count": None}
             stacks.append({
                 "address": address,
                 "active": self._history_bool(read("active")),
@@ -2833,6 +2858,8 @@ class PWSBridge:
                 "undo_text": str(read("undoText") or ""),
                 "redo_text": str(read("redoText") or ""),
                 "undo_limit": limit,
+                "index": position.get("index"),
+                "count": position.get("count"),
             })
         active = next((s for s in stacks if s["active"]), None)
         if active is None and stacks:
@@ -2854,6 +2881,8 @@ class PWSBridge:
             "undo_text": active["undo_text"] if active else "",
             "redo_text": active["redo_text"] if active else "",
             "undo_limit": active["undo_limit"] if active else None,
+            "index": active["index"] if active else None,
+            "count": active["count"] if active else None,
             "active_stack": active["address"] if active else None,
             "command_manager": manager["address"] if manager else None,
             "app_global": app["address"] if app else None,
@@ -2864,7 +2893,7 @@ class PWSBridge:
     def _history_summary(state: dict[str, Any]) -> dict[str, Any]:
         return {key: state.get(key) for key in (
             "can_undo", "can_redo", "undo_text", "redo_text",
-            "undo_limit", "active_stack")}
+            "undo_limit", "index", "count", "active_stack")}
 
     @_serialized
     def history(self) -> dict[str, Any]:
@@ -2873,6 +2902,7 @@ class PWSBridge:
 
     def _history_step(self, action: str, steps: int, timeout_s: float) -> dict[str, Any]:
         import time as _time
+        import math as _math
         if action not in ("undo", "redo"):
             raise BridgeError("history action must be undo or redo")
         try:
@@ -2888,7 +2918,7 @@ class PWSBridge:
             timeout = float(timeout_s)
         except (TypeError, ValueError):
             raise BridgeError("timeout_s must be a positive number")
-        if timeout <= 0:
+        if not _math.isfinite(timeout) or timeout <= 0:
             raise BridgeError("timeout_s must be a positive number")
 
         before = self._history_state()
@@ -2903,6 +2933,7 @@ class PWSBridge:
                 "performed_steps": 0,
                 "exhausted": False,
                 "state_changed": False,
+                "all_steps_changed": False,
                 "timed_out": False,
                 "before": before_summary,
                 "after": before_summary,
@@ -2921,8 +2952,9 @@ class PWSBridge:
 
         def signature(state: dict[str, Any]) -> tuple:
             s = self._history_summary(state)
-            return (s.get("can_undo"), s.get("can_redo"), s.get("undo_text"),
-                    s.get("redo_text"), s.get("active_stack"))
+            return (s.get("active_stack"), s.get("index"), s.get("count"),
+                    s.get("can_undo"), s.get("can_redo"), s.get("undo_text"),
+                    s.get("redo_text"))
 
         progress_node = self.find_node("GlobalProgressBar")
         started = _time.perf_counter()
@@ -2944,7 +2976,8 @@ class PWSBridge:
                     try:
                         visible = bool(self._progress_state(progress_node).get("visible"))
                     except BridgeError:
-                        visible = False
+                        # A failed status read is not evidence of quiet.
+                        visible = True
                 if visible:
                     quiet = 0
                 else:
@@ -2963,6 +2996,10 @@ class PWSBridge:
                 result = self.call_address(target, action)
             except BridgeError as exc:
                 error = str(exc)
+                calls.append({
+                    "step": index + 1, "ok": False, "call_result": None,
+                    "state_changed": False, "error": error,
+                })
                 break
             calls.append({
                 "step": index + 1,
@@ -2971,26 +3008,29 @@ class PWSBridge:
             })
             performed += 1
             _time.sleep(0.1)
-            if not wait_settled():
-                timed_out = True
-                break
+            settled = wait_settled()
             current = self._history_state()
             changed = signature(current) != signature(previous)
             calls[-1]["state_changed"] = changed
             state_changed = state_changed or changed
             previous = current
+            if not settled:
+                timed_out = True
+                break
 
         after = self._history_state()
         elapsed = _time.perf_counter() - started
         exhausted = performed < steps and not timed_out and error is None
+        all_steps_changed = bool(calls) and all(bool(c.get("state_changed")) for c in calls)
         return {
-            "success": (performed == steps and state_changed and
+            "success": (performed == steps and all_steps_changed and
                         not timed_out and error is None),
             "action": action,
             "requested_steps": steps,
             "performed_steps": performed,
             "exhausted": exhausted,
             "state_changed": state_changed,
+            "all_steps_changed": all_steps_changed,
             "timed_out": timed_out,
             "error": error,
             "before": before_summary,

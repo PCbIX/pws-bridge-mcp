@@ -2,6 +2,32 @@
 
 Все даты по локальному времени Windows (Europe/Moscow), 2026-12-28/29.
 
+## Раунд 112 — 2027-01-02 (точный QUndoStack::index для state_changed)
+
+- Повторный аудит показал: сравнение только `undoText/redoText/canUndo/canRedo`
+  даёт ложные отрицания на одноимённых Punch. Решено нативно:
+  `_module_export_table` обобщён для `Qt6Gui.dll`; вызываются экспорты
+  `QUndoStack::index()` и `QUndoStack::count()` через GUI-поток.
+- `history()` теперь возвращает точные `index`/`count` для активного стека и
+  каждого `QUndoStack`; live-проверка: index 15, count 16.
+- `state_changed` шага = изменение `(index,count)` (с резервным сравнением
+  текстов, если позиция недоступна). `all_steps_changed` требует изменения на
+  каждом шаге; `success` требует `all_steps_changed`, `timed_out=false`,
+  `error=null`.
+- Timeout-путь теперь всё равно читает позицию и записывает
+  `calls[-1].state_changed` до break. Ошибка шага попадает в `calls[]` как
+  `{ok:false,error}`; предыдущие шаги сохраняются. NaN/inf timeout
+  отклоняются до мутации. Ошибка чтения progress считается «занято», а не
+  «тихо».
+- Live raw `out/undo-tools-verification.json` перегенерирован: undo1 index
+  15→14 (197602/398310), redo1 14→15 (197688/398486), undo2 15→13
+  (197515/398132) с state_changed=true на обоих шагах, redo2 13→15
+  (197688/398486) также оба шага; restored_one/restored_two=true.
+- Offline-тесты: одинаковые имена команд → success=true при изменении index;
+  no-op → success=false/state_changed=false; timeout → success=false при
+  state_changed=true в calls[-1]; частичный сбой на шаге2 → performed=1,
+  calls содержит успешный шаг и ошибочный шаг; NaN/inf отклонены до вызова.
+
 ## Раунд 111 — 2027-01-02 (уточнение семантики undo/redo по аудиту)
 
 - Независимый аудит первой версии дал WARN. Исправлено:
