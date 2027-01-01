@@ -2,6 +2,33 @@
 
 Все даты по локальному времени Windows (Europe/Moscow), 2026-12-28/29.
 
+## Раунд 111 — 2027-01-02 (уточнение семантики undo/redo по аудиту)
+
+- Независимый аудит первой версии дал WARN. Исправлено:
+  - `success` теперь требует `state_changed` (изменение среза стека), а не
+    только числа вызовов; no-op метод больше не даёт ложный успех;
+  - `calls[]` содержит `state_changed` для каждого шага;
+  - ошибка `call_address` на шаге сохраняет уже выполненные шаги в
+    структурированном ответе, а не теряет отчёт;
+  - `steps` (целое ≥1) и `timeout_s` (>0) валидируются до мутации;
+  - `timeout_s` ограничивает ожидание settled-состояния; результат содержит
+    `timed_out`; успех требует `timed_out=false`;
+  - settled = два подряд чтения progress с `visible=false`; прогресс-узел
+    кэшируется;
+  - ранние ответы (`steps<1`, пустой стек, нет command_manager) имеют ту же
+    схему: calls, elapsed_s, state_changed, timed_out, exhausted;
+  - чтение `bCanUndo/bCanRedo` command_manager защищено try/except;
+  - адрес command_manager при многошаговом вызове обновляется из состояния
+    каждого шага.
+- Найден и исправлен баг часов при первом тесте: deadline использовал
+  perf_counter, а сравнение time.time; теперь monotonic/perf_counter
+  разведены.
+- Live-верификация после исправлений: success=true, state_changed=true,
+  timed_out=false; undo1 197602/398310, redo1 197688/398486; undo2
+  197515/398132, redo2 197688/398486. Raw:
+  `out/undo-tools-verification.json`. Offline-тесты подтвердили no-op→false,
+  timeout→false, пустой стек→false без вызовов.
+
 ## Раунд 110 — 2027-01-02 (нативные pw_history / pw_undo / pw_redo)
 
 - Добавлены MCP tools `pw_history`, `pw_undo`, `pw_redo`.

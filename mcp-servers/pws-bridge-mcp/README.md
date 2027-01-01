@@ -35,7 +35,7 @@ the in-process QObject bridge is the control channel.
 | `pw_repair` | `AppGlobal.fixModelByIds(QList<int>)` |
 | `pw_support` | `QmlSupport.genAutoSupport`; `script` applies factory `Light/Medium/Heavy` (70 fields from support_config.json), `support_angle` writes `SupportAnchors.criticalAngle.currentValue`, `platform_only` sets `autoSupportType` |
 | `pw_history` | read-only native history: active `QUndoStack` (`canUndo`, `canRedo`, `undoText`, `redoText`, `undoLimit`), `command_manager`/`AppGlobal` addresses and all stacks |
-| `pw_undo`, `pw_redo` | native `command_manager::undo()` / `redo()` with `steps` (default 1), `canUndo`/`canRedo` guards, and `before`/`after` stack summaries; never touches the GUI or mouse |
+| `pw_undo`, `pw_redo` | native `command_manager::undo()` / `redo()` executed on the PWS GUI thread with `steps` (default 1), `canUndo`/`canRedo` guards, `before`/`after` stack summaries, `state_changed`, `timed_out`, and `calls`; no mouse, UIA, TOPMOST or window activation |
 | `pw_printer`, `pw_resins`, `pw_resin` | printer profile and factory resin data |
 | `pw_print_settings` | active factory resin preset/printer profile + live `PrintOptionsConfig` machine option flags and definitions (via JSON serialization of QVariant) |
 | `pw_env`, `pw_scan` | bridge diagnostics; structured QObject/controller inventory |

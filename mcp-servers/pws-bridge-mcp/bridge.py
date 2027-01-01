@@ -2837,10 +2837,15 @@ class PWSBridge:
         active = next((s for s in stacks if s["active"]), None)
         if active is None and stacks:
             active = stacks[0]
-        cm_can_undo = self._history_bool(
-            self.property(manager["address"], "bCanUndo").get("value")) if manager else False
-        cm_can_redo = self._history_bool(
-            self.property(manager["address"], "bCanRedo").get("value")) if manager else False
+        cm_can_undo = cm_can_redo = False
+        if manager:
+            try:
+                cm_can_undo = self._history_bool(
+                    self.property(manager["address"], "bCanUndo").get("value"))
+                cm_can_redo = self._history_bool(
+                    self.property(manager["address"], "bCanRedo").get("value"))
+            except BridgeError:
+                pass
         can_undo = active["can_undo"] if active else cm_can_undo
         can_redo = active["can_redo"] if active else cm_can_redo
         return {
@@ -2871,57 +2876,124 @@ class PWSBridge:
         if action not in ("undo", "redo"):
             raise BridgeError("history action must be undo or redo")
         try:
-            steps = int(steps)
+            if isinstance(steps, bool):
+                raise ValueError
+            steps_float = float(steps)
+            if not steps_float.is_integer():
+                raise ValueError
+            steps = int(steps_float)
         except (TypeError, ValueError):
             raise BridgeError("steps must be a positive integer")
+        try:
+            timeout = float(timeout_s)
+        except (TypeError, ValueError):
+            raise BridgeError("timeout_s must be a positive number")
+        if timeout <= 0:
+            raise BridgeError("timeout_s must be a positive number")
+
         before = self._history_state()
+        before_summary = self._history_summary(before)
+
+        def early(error: str) -> dict[str, Any]:
+            return {
+                "success": False,
+                "action": action,
+                "error": error,
+                "requested_steps": steps,
+                "performed_steps": 0,
+                "exhausted": False,
+                "state_changed": False,
+                "timed_out": False,
+                "before": before_summary,
+                "after": before_summary,
+                "calls": [],
+                "elapsed_s": 0.0,
+            }
+
         if steps < 1:
-            return {"success": False, "action": action, "error": "steps must be >= 1",
-                    "requested_steps": steps, "performed_steps": 0,
-                    "before": self._history_summary(before),
-                    "after": self._history_summary(before)}
+            return early("steps must be >= 1")
         flag = "can_undo" if action == "undo" else "can_redo"
         if not before[flag]:
-            return {"success": False, "action": action,
-                    "error": "nothing to %s (%s=false)" % (action, flag),
-                    "requested_steps": steps, "performed_steps": 0,
-                    "before": self._history_summary(before),
-                    "after": self._history_summary(before)}
+            return early("nothing to %s (%s=false)" % (action, flag))
         target = before.get("command_manager") or before.get("app_global")
         if not target:
-            raise BridgeError("PWS command_manager/AppGlobal is not available")
+            return early("PWS command_manager/AppGlobal is not available")
+
+        def signature(state: dict[str, Any]) -> tuple:
+            s = self._history_summary(state)
+            return (s.get("can_undo"), s.get("can_redo"), s.get("undo_text"),
+                    s.get("redo_text"), s.get("active_stack"))
+
+        progress_node = self.find_node("GlobalProgressBar")
         started = _time.perf_counter()
+        deadline = _time.monotonic() + timeout
         calls: list[dict[str, Any]] = []
         performed = 0
+        state_changed = False
+        timed_out = False
+        error: str | None = None
+        previous = before
+
+        def wait_settled() -> bool:
+            # Two consecutive "not visible" reads avoid returning in the short
+            # gap before PWS starts reporting a scheduled undo/redo task.
+            quiet = 0
+            while _time.monotonic() < deadline:
+                visible = False
+                if progress_node:
+                    try:
+                        visible = bool(self._progress_state(progress_node).get("visible"))
+                    except BridgeError:
+                        visible = False
+                if visible:
+                    quiet = 0
+                else:
+                    quiet += 1
+                    if quiet >= 2:
+                        return True
+                _time.sleep(0.1)
+            return False
+
         for index in range(steps):
             state = self._history_state()
             if not state[flag]:
                 break
-            result = self.call_address(target, action)
+            target = state.get("command_manager") or state.get("app_global") or target
+            try:
+                result = self.call_address(target, action)
+            except BridgeError as exc:
+                error = str(exc)
+                break
             calls.append({
                 "step": index + 1,
                 "ok": bool(result.get("ok")),
                 "call_result": result.get("callResult"),
             })
             performed += 1
-            # Stack changes are performed on the GUI thread; give geometry/UI
-            # consumers one short tick before the next step or final readback.
-            _time.sleep(0.15)
-        deadline = _time.time() + max(0.1, float(timeout_s))
-        while _time.time() < deadline:
-            progress = self._progress_state()
-            if not progress.get("visible", False):
-                break
             _time.sleep(0.1)
+            if not wait_settled():
+                timed_out = True
+                break
+            current = self._history_state()
+            changed = signature(current) != signature(previous)
+            calls[-1]["state_changed"] = changed
+            state_changed = state_changed or changed
+            previous = current
+
         after = self._history_state()
         elapsed = _time.perf_counter() - started
+        exhausted = performed < steps and not timed_out and error is None
         return {
-            "success": performed == steps,
+            "success": (performed == steps and state_changed and
+                        not timed_out and error is None),
             "action": action,
             "requested_steps": steps,
             "performed_steps": performed,
-            "exhausted": performed < steps,
-            "before": self._history_summary(before),
+            "exhausted": exhausted,
+            "state_changed": state_changed,
+            "timed_out": timed_out,
+            "error": error,
+            "before": before_summary,
             "after": self._history_summary(after),
             "calls": calls,
             "elapsed_s": round(elapsed, 3),
