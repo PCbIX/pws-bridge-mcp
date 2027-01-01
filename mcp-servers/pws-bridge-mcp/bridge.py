@@ -428,6 +428,7 @@ class PWSBridge:
         model_changed = False
         prompt = None
         prompt_handled = False
+        support_prompt_action = None
         evidence = None
         progress_node = self.find_node("GlobalProgressBar")
         progress_seen = False
@@ -448,7 +449,12 @@ class PWSBridge:
                     prompt = self.find_node("SupportModelCheckWindow")
                 if prompt:
                     prompt_handled = True
-                    self.call_address(prompt["address"], "ok")
+                    # Never turn an explicit slice into an implicit support
+                    # generation order.  The dialog has two distinct slots:
+                    # ok() adds supports and lifts the model, while
+                    # directSlicing() chooses "No, Direct Slicing".
+                    support_prompt_action = "direct_slicing"
+                    self.call_address(prompt["address"], "directSlicing")
             after_models = self.model_list()
             after_signatures = {(m.get("id"), m.get("name"), m.get("address"))
                                 for m in after_models}
@@ -466,6 +472,7 @@ class PWSBridge:
             time.sleep(0.5)
         return {"finished": evidence is not None, "clicked": clicked,
                 "support_prompt_handled": prompt_handled,
+                "support_prompt_action": support_prompt_action,
                 "log_evidence": evidence, "progress_seen": progress_seen,
                 "progress": progress, "model_changed": model_changed,
                 "timeout_s": timeout}

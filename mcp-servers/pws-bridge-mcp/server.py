@@ -491,7 +491,10 @@ def pw_print_settings() -> str:
 @_serialized_tool
 def pw_slice(timeout_s: int = 900) -> str:
     """Run PWS's own Slice Plate action through the bridge and wait for the slicer to
-    publish its result in the PWS application log. No screenshot or mouse input."""
+    publish its result in the PWS application log. No screenshot or mouse input.
+    If PWS asks about models without supports, the bridge selects "No, Direct
+    Slicing"; it never auto-generates supports or lifts the model. Use
+    pw_support explicitly, then pw_slice."""
     return _json(bridge().slice(float(timeout_s)))
 
 
