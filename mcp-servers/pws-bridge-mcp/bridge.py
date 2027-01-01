@@ -2125,11 +2125,12 @@ class PWSBridge:
         if not node:
             return {"present": False, "visible": False}
         visible = False
+        read_error = None
         try:
             visible = bool(self.request(
                 "qvisible %s item" % node["address"]).get("visible", False))
-        except BridgeError:
-            pass
+        except BridgeError as exc:
+            read_error = str(exc)
         props = {}
         for key in ("processMsg", "_status", "maxProgressValue",
                     "clickCancel", "visible", "opacity"):
@@ -2137,7 +2138,7 @@ class PWSBridge:
                 props[key] = self.property(node["address"], key).get("value")
             except BridgeError:
                 pass
-        return {"present": True, "visible": visible, **props}
+        return {"present": True, "visible": visible, "read_error": read_error, **props}
 
     def _failed_hole_dialog_state(self) -> dict[str, Any]:
         node = self.find_node("FailedToAddHoleDialog")
@@ -2950,11 +2951,19 @@ class PWSBridge:
         if not target:
             return early("PWS command_manager/AppGlobal is not available")
 
-        def signature(state: dict[str, Any]) -> tuple:
+        def text_signature(state: dict[str, Any]) -> tuple:
             s = self._history_summary(state)
-            return (s.get("active_stack"), s.get("index"), s.get("count"),
-                    s.get("can_undo"), s.get("can_redo"), s.get("undo_text"),
-                    s.get("redo_text"))
+            return (s.get("active_stack"), s.get("can_undo"), s.get("can_redo"),
+                    s.get("undo_text"), s.get("redo_text"))
+
+        def step_changed(prev: dict[str, Any], cur: dict[str, Any]) -> bool:
+            prev_pos = (prev.get("index"), prev.get("count"))
+            cur_pos = (cur.get("index"), cur.get("count"))
+            if all(isinstance(v, int) for v in prev_pos + cur_pos):
+                return prev_pos != cur_pos
+            # If native positions are unavailable on one side, never count a
+            # None as a change; fall back to the observable text/canary fields.
+            return text_signature(prev) != text_signature(cur)
 
         progress_node = self.find_node("GlobalProgressBar")
         started = _time.perf_counter()
@@ -2974,7 +2983,8 @@ class PWSBridge:
                 visible = False
                 if progress_node:
                     try:
-                        visible = bool(self._progress_state(progress_node).get("visible"))
+                        st = self._progress_state(progress_node)
+                        visible = bool(st.get("visible")) or bool(st.get("read_error"))
                     except BridgeError:
                         # A failed status read is not evidence of quiet.
                         visible = True
@@ -3010,7 +3020,7 @@ class PWSBridge:
             _time.sleep(0.1)
             settled = wait_settled()
             current = self._history_state()
-            changed = signature(current) != signature(previous)
+            changed = step_changed(previous, current)
             calls[-1]["state_changed"] = changed
             state_changed = state_changed or changed
             previous = current

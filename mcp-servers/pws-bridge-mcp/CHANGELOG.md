@@ -2,6 +2,21 @@
 
 Все даты по локальному времени Windows (Europe/Moscow), 2026-12-28/29.
 
+## Раунд 113 — 2027-01-02 (дозакрыты замечания финального аудита)
+
+- `_progress_state()` теперь возвращает `read_error` при сбое `qvisible`
+  (вместо молчаливого `visible=false`). `wait_settled()` считает такое чтение
+  занятым/неизвестным, поэтому transient-ошибка не засчитывается как «тихо».
+- `state_changed` использует точные `index/count` только если они целые на
+  обоих снимках. Если позиция пропала/недоступна на одном из снимков, она не
+  считается изменением: fallback на текстово-флаговый срез. Это закрывает
+  ложный success при сбое чтения позиции после no-op вызова.
+- Offline-проверки: qvisible error → timed_out=true/success=false;
+  одинаковые имена → true; no-op → false; position lost after no-op → false.
+- Live-проверка после правок: undo index15→14, geo 197688/398486→197602/398310;
+  redo 14→15, geo обратно; success/state_changed/all_steps_changed=true,
+  timed_out=false. `read_error=None` на нормальном чтении progress.
+
 ## Раунд 112 — 2027-01-02 (точный QUndoStack::index для state_changed)
 
 - Повторный аудит показал: сравнение только `undoText/redoText/canUndo/canRedo`
