@@ -17,7 +17,7 @@ $python = Join-Path $resolved 'Scripts\python.exe'
 $check = & $python -c "import subprocess; print(''.join(l for l in subprocess.check_output(['whoami','/groups']).decode('mbcs','replace').splitlines(True) if 'Mandatory Label' in l))"
 if ($LASTEXITCODE -ne 0) { throw "python integrity check failed: $LASTEXITCODE" }
 $checkText = ($check -join ' ')
-if ($checkText -notmatch 'Medium Mandatory Level') {
+if ($checkText -notmatch 'Medium Mandatory Level' -and $checkText -notmatch 'S-1-16-8192') {
     throw "Unexpected integrity after label change: $checkText"
 }
 Write-Output 'OK: pws-bridge-mcp venv Python runs at Medium Mandatory Level.'

@@ -11,7 +11,7 @@
   на Low integrity, а запущенный ими `AnycubicPhotonWorkshop.exe` наследовал
   Low token и не мог нормально войти в облако.
 - Исправление окружения: `icacls <venv> /setintegritylevel (OI)(CI)Medium /T`
-  для всех 9549 файлов `.venv` (0 ошибок). После этого MCP-процессы получили
+  для всех 9549 объектов `.venv` (файлы и каталоги, 0 ошибок). После этого MCP-процессы получили
   integrity `S-1-16-8192` (Medium). Скрипт:
   `tools/pws-probe/fix-pws-bridge-integrity.ps1`.
 - Исправление в `server.py`: `_ensure_pws()` запускает PWS с
