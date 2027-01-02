@@ -58,6 +58,24 @@ for the whole operation (`_request_batch`); small requests inside geometry,
 validation and Punch reuse that pipe. MCP tool wrappers use the same
 `operation_guard → _request_batch` order for deterministic concurrency.
 
+### Cloud login / Windows integrity
+
+PWS cloud login requires `AnycubicPhotonWorkshop.exe` to run at Medium
+integrity. If the MCP `.venv` was created under a Low-labeled workspace (for
+example `S-1-16-4096`), Python inherits Low and a PWS child launched by
+`pw_launch` also becomes Low; then `SlicedSettingPrinter.isLogin` stays false
+even though the account, password and network are fine. The probe DLL itself
+is harmless; late injection into a normal Medium-integrity PWS keeps login.
+
+Repair the venv label once (files inside inherit it):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\pws-probe\fix-pws-bridge-integrity.ps1
+```
+
+Then restart the pws-bridge MCP sessions. `_ensure_pws()` also launches PWS
+with its installation directory as `cwd`.
+
 `LeftPanelManager` is not a QML tree node in a fresh PWS 4.3.0 process; QML
 reaches it through the `qmlViewManager.leftPanelManager` singleton. The bridge
 first tries the QML singleton property, then falls back to the native QML button

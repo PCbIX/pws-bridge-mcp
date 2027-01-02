@@ -2,6 +2,33 @@
 
 Все даты по локальному времени Windows (Europe/Moscow), 2026-12-28/29.
 
+## Раунд 114 — 2027-01-02 (облачный логин: Low integrity у venv MCP)
+
+- Симптом: PWS, запущенный из `pws-bridge-mcp`, терял облачный вход
+  (`SlicedSettingPrinter.isLogin=false`), хотя сеть и пароль в порядке.
+- Причина: workspace имеет Low Mandatory Level, и созданный в нём
+  `mcp-servers/pws-bridge-mcp/.venv` унаследовал Low. MCP-серверы работали
+  на Low integrity, а запущенный ими `AnycubicPhotonWorkshop.exe` наследовал
+  Low token и не мог нормально войти в облако.
+- Исправление окружения: `icacls <venv> /setintegritylevel (OI)(CI)Medium /T`
+  для всех 9549 файлов `.venv` (0 ошибок). После этого MCP-процессы получили
+  integrity `S-1-16-8192` (Medium). Скрипт:
+  `tools/pws-probe/fix-pws-bridge-integrity.ps1`.
+- Исправление в `server.py`: `_ensure_pws()` запускает PWS с
+  `cwd=os.path.dirname(PWS_EXE)`.
+- Матрица проверок:
+  - штатный `Start-Process` без probe → позднее probe → `isLogin=true`;
+  - ранняя загрузка DLL без команд (25 с) → `isLogin=true`;
+  - ранняя загрузка DLL + 20 циклов `models` во время старта → `isLogin=true`;
+  - `Popen` из Low-.venv (cwd workspace или install) без ранних команд →
+    PWS Low → `isLogin=false`;
+  - `Popen` из Medium-.venv → PWS Medium → `isLogin=true`;
+  - штатный `pw_launch` после перезапуска MCP → PWS44416 Medium → `isLogin=true`
+    (проверено повторно позже, остаётся true).
+- `cloud_Log`: `read account password fail!` и HTTP 200 на
+  `portal/index/reason` встречались и при рабочем запуске; это не причина.
+  Пароль/аккаунт не менялись.
+
 ## Раунд 113 — 2027-01-02 (дозакрыты замечания финального аудита)
 
 - `_progress_state()` теперь возвращает `read_error` при сбое `qvisible`

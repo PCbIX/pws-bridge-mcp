@@ -120,7 +120,10 @@ def _ensure_pws():
                 "PWS is running (pid %s) but its probe pipe is unavailable; "
                 "restart PWS or unload stale pws_probe.dll instead of launching another instance"
                 % existing_pid)
-        subprocess.Popen([PWS_EXE])
+        # PWS must start in its own installation directory (relative cloud /
+        # WebView assets), and the MCP interpreter must not be Low integrity:
+        # a Low-integrity child loses cloud login (see CHANGELOG round 114).
+        subprocess.Popen([PWS_EXE], cwd=os.path.dirname(PWS_EXE))
         deadline = time.time() + 30.0
         last = None
         while time.time() < deadline:
