@@ -1,5 +1,7 @@
 # pws-bridge-mcp
 
+**Current version: 4.3.0-r01** (for Anycubic Photon Workshop 4.3.0). See [CHANGELOG.md](CHANGELOG.md) and [RELEASING.md](RELEASING.md).
+
 A standalone Windows **MCP server** for Anycubic Photon Workshop 4.3.0. It injects a small in-process bridge DLL (`tools/pws-probe/pws_probe.dll`) into PWS and drives the application through its own internal objects and methods, returning structured JSON.
 
 Unlike UI-automation wrappers, the bridge exposes application operations directly: load/clear/select models, read OSG geometry, hollow, parametric Punch, supports, slicing, transforms, diagnostics and in-app dialogs. Punch is a native parameter call using a world-space surface point and normal — no mouse click and no desktop screenshot is needed.
@@ -15,8 +17,9 @@ Unlike UI-automation wrappers, the bridge exposes application operations directl
 | `tools/pws-probe/` | Probe source (`pws_probe.cpp`), Python controller (`probe.py`), prebuilt `pws_probe.dll` for PWS 4.3.0 x64, and build notes |
 | `tests/models/` | Small sample models (`asymmetric.stl`, `asymmetric.hollow.stl`) |
 | `run_server.cmd` | Launches the server using `.venv\Scripts\python.exe` when present |
+| `VERSION`, `CHANGELOG.md`, `RELEASING.md` | Release version (`<PWS version>-rNN`), concise release history and release checklist |
 
-## Built-in functionality (32 MCP tools)
+## Built-in functionality (37 MCP tools)
 
 | Area | MCP tools | Functionality |
 |---|---|---|
@@ -28,6 +31,7 @@ Unlike UI-automation wrappers, the bridge exposes application operations directl
 | Printer and resin settings | `pw_printer`, `pw_resins`, `pw_resin`, `pw_print_settings` | Active printer profile and read-only cross-check against the installed PWS machine profile; factory resin preset summaries and full details; live print-option flags and definitions. |
 | Slicing and camera | `pw_slice`, `pw_save_slice`, `pw_check_slice`, `pw_screenshot` | Start slicing in PWS; save the sliced file (PWS Save dialog for the filename); independent UVtools check for suction cups, traps, islands and empty layers; app-camera snapshots (not desktop screenshots). |
 | Application lifecycle and diagnostics | `pw_launch`, `pw_events`, `pw_recovery`, `pw_open_scene`, `pw_env`, `pw_scan`, `pw_controls` | Launch PWS and pass startup dialogs; read event/log tail and pending modals; control Scene File recovery and Open Scene dialogs; report bridge environment, loaded objects and internal controller inventory. |
+| Native history | `pw_history`, `pw_undo`, `pw_redo` | Read the active `QUndoStack` (`can_undo`, `can_redo`, `undo_text`, `redo_text`, exact `index/count`) and undo/redo one or more native PWS actions without GUI input. |
 
 All listed tools are implemented in `mcp-servers/pws-bridge-mcp/server.py`.
 `pw_punch` is verified on solid, pre-hollowed, BCC PWS-Hollow and clean PWS-Hollow meshes;
@@ -57,6 +61,10 @@ python -m venv .venv
 ```
 
 Or simply run `run_server.cmd`. The server uses **stdio** transport, so it is meant to be launched by an MCP client rather than used interactively.
+
+If the server is launched from a Low-integrity workspace and PWS cloud login
+fails, run `powershell -NoProfile -ExecutionPolicy Bypass -File
+tools\pws-probe\fix-pws-bridge-integrity.ps1`, then restart the MCP session.
 
 Example MCP client entry (adjust paths):
 

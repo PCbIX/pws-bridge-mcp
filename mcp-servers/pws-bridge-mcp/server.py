@@ -27,6 +27,7 @@ import printer_profile  # noqa: E402
 import resins  # noqa: E402
 import uvcheck  # noqa: E402
 from bridge import BridgeError, bridge, operation_guard, probe  # noqa: E402
+from version import __version__  # noqa: E402
 
 mcp = FastMCP("pws-bridge-mcp")
 
@@ -36,7 +37,7 @@ def _state_snapshot() -> dict:
     try:
         b = bridge()
         models = b.model_list()
-        state = {"running": True, "pid": b.pid,
+        state = {"running": True, "pid": b.pid, "bridge_version": __version__,
                  "model_count": len(models), "models": models}
         try:
             state["progress"] = b._progress_state()
@@ -50,7 +51,7 @@ def _state_snapshot() -> dict:
             state["dialogs_error"] = str(exc)
         return state
     except Exception as exc:
-        return {"running": False, "error": str(exc)}
+        return {"running": False, "bridge_version": __version__, "error": str(exc)}
 
 
 def _json(value) -> str:
