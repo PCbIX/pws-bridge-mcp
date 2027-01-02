@@ -4,6 +4,14 @@ Versions follow the supported Photon Workshop release plus a two-digit bridge
 revision: `<PWS version>-r<NN>` (`r01`…`r99`). The first public release is
 `4.3.0-r01` for Anycubic Photon Workshop 4.3.0.
 
+## 4.3.0-r02 — 2027-01-02
+
+### Fixed
+
+- `pw_check_slice` no longer lets UVtools consume every CPU core. New `cpu_cores` parameter defaults to **4** logical processors and can be set to `0` for unlimited mode.
+- CPU limit is applied through the .NET `DOTNET_PROCESSOR_COUNT` variable to both `print-properties` and `print-issues`; the result reports the effective `cpu_cores` value.
+- All six issue checks remain enabled with identical results. On a 260-layer P1 Max slice: **10.5 s CPU vs 47.8 s** without the limit; wall time 3.44 s vs 2.87 s.
+
 ## 4.3.0-r01 — 2027-01-02
 
 First public release of the in-process Photon Workshop MCP bridge for PWS 4.3.0 (Qt 6.10.2, x64). **37 MCP tools** are registered.

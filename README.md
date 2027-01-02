@@ -1,6 +1,6 @@
 # pws-bridge-mcp
 
-**Current version: 4.3.0-r01** (for Anycubic Photon Workshop 4.3.0). See [CHANGELOG.md](CHANGELOG.md) and [RELEASING.md](RELEASING.md).
+**Current version: 4.3.0-r02** (for Anycubic Photon Workshop 4.3.0). See [CHANGELOG.md](CHANGELOG.md) and [RELEASING.md](RELEASING.md).
 
 A standalone Windows **MCP server** for Anycubic Photon Workshop 4.3.0. It injects a small in-process bridge DLL (`tools/pws-probe/pws_probe.dll`) into PWS and drives the application through its own internal objects and methods, returning structured JSON.
 
@@ -29,7 +29,7 @@ Unlike UI-automation wrappers, the bridge exposes application operations directl
 | Mesh repair and preparation | `pw_repair`, `pw_support`, `pw_prepare` | Repair models flagged by PWS; automatic supports with Light/Medium/Heavy factory scripts, critical angle and platform-only mode; end-to-end orient → import → repair → support → layout pipeline. |
 | Hollow and Punch | `pw_hollow`, `pw_punch` | PWS Hollow with wall thickness, accuracy, cell size, structure radius, native `lattice_structure` (0=BCC default, 1=FCC, 2=None), `filter_type` (0=Number default, 1=Volume, 2=None) and `max_cavity_number` (50 default). Parametric native Punch from a world-space point and outward normal, with D1/D2/L1/L2, Keep Hole, optional `model_id` for multi-model plates, validation against the target mesh and local wall thickness, and no mouse input. |
 | Printer and resin settings | `pw_printer`, `pw_resins`, `pw_resin`, `pw_print_settings` | Active printer profile and read-only cross-check against the installed PWS machine profile; factory resin preset summaries and full details; live print-option flags and definitions. |
-| Slicing and camera | `pw_slice`, `pw_save_slice`, `pw_check_slice`, `pw_screenshot` | Start slicing in PWS; save the sliced file (PWS Save dialog for the filename); independent UVtools check for suction cups, traps, islands and empty layers; app-camera snapshots (not desktop screenshots). |
+| Slicing and camera | `pw_slice`, `pw_save_slice`, `pw_check_slice`, `pw_screenshot` | Start slicing in PWS; save the sliced file (PWS Save dialog for the filename); independent UVtools check for suction cups, traps, islands and empty layers, with `cpu_cores` limit (default 4, `0` = unlimited); app-camera snapshots (not desktop screenshots). |
 | Application lifecycle and diagnostics | `pw_launch`, `pw_events`, `pw_recovery`, `pw_open_scene`, `pw_env`, `pw_scan`, `pw_controls` | Launch PWS and pass startup dialogs; read event/log tail and pending modals; control Scene File recovery and Open Scene dialogs; report bridge environment, loaded objects and internal controller inventory. |
 | Native history | `pw_history`, `pw_undo`, `pw_redo` | Read the active `QUndoStack` (`can_undo`, `can_redo`, `undo_text`, `redo_text`, exact `index/count`) and undo/redo one or more native PWS actions without GUI input. |
 

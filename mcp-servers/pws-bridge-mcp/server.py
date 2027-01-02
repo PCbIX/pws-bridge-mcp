@@ -524,10 +524,15 @@ def pw_save_slice(path: str, overwrite: bool = False, timeout_s: int = 600) -> s
 @mcp.tool()
 def pw_check_slice(path: str, raft_mm: float = 1.0, cup_warn_mm3: float = 5.0,
                    trap_warn_mm3: float = 5.0, island_warn_mm2: float = 0.05,
-                   raft_pocket_max_mm3: float = 40.0) -> str:
-    """Independent UVtools check of a sliced file; does not modify it."""
+                   raft_pocket_max_mm3: float = 40.0, cpu_cores: int = 4) -> str:
+    """Independent UVtools check of a sliced file; does not modify it.
+
+    cpu_cores limits UVtools' .NET worker pool (default 4 logical processors;
+    0 = let UVtools use all available processors). Does not change the checks.
+    """
     return _json(uvcheck.check(path, raft_mm, cup_warn_mm3, trap_warn_mm3, island_warn_mm2,
-                               raft_pocket_max_mm3=raft_pocket_max_mm3))
+                               raft_pocket_max_mm3=raft_pocket_max_mm3,
+                               cpu_cores=cpu_cores))
 
 
 @mcp.tool()

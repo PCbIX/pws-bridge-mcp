@@ -5,7 +5,7 @@
 `<PWS major>.<PWS minor>.<PWS patch>-r<NN>`
 
 - `NN` is a two-digit bridge revision from `01` through `99` for the same PWS base version.
-- Current release: **4.3.0-r01** for Anycubic Photon Workshop 4.3.0.
+- Current release: **4.3.0-r02** for Anycubic Photon Workshop 4.3.0.
 - When the supported PWS version changes, use the new PWS version as the base and restart its revision series at `r01` (for example `4.3.1-r01`).
 - Do not reuse or move a published tag/release; publish a new `rNN` instead.
 
@@ -37,7 +37,7 @@ gh release create 4.3.0-rNN --verify-tag --title "4.3.0-rNN" --latest --notes-fi
 
 Keep `release-notes.md` short: a summary plus Added / Fixed / Verification bullets (the top section of `CHANGELOG.md` can be used). Attach source archives automatically; binary assets are optional.
 
-## Current release commands (first release)
+## Release commands (example: first release)
 
 ```powershell
 git tag -a 4.3.0-r01 -m "pws-bridge-mcp 4.3.0-r01"

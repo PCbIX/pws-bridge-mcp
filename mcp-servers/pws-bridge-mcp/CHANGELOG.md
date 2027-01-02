@@ -1,8 +1,26 @@
 # PWS bridge — журнал изменений
 
-Текущая версия: **4.3.0-r01** (первый публичный релиз для PWS 4.3.0; краткий changelog — в корневом `CHANGELOG.md`).
+Текущая версия: **4.3.0-r02** (для PWS 4.3.0; краткий changelog — в корневом `CHANGELOG.md`).
 
 Все даты по локальному времени Windows (Europe/Moscow), 2026-12-28/29.
+
+## Раунд 115 — 2027-01-02 (CPU-лимит UVtools в pw_check_slice)
+
+- Симптом: во время `pw_check_slice` один `UVtoolsCmd.exe` использовал
+  ~10–17 логических ядер и 1.4–4.4 ГБ RAM на большом P1 Max `.pp1m`.
+- Причина: CLI UVtools не имеет опции `--threads`; `print-issues` по умолчанию
+  задействует весь пул .NET. Все шесть проверок запускались без ограничения.
+- Решение: `pw_check_slice(..., cpu_cores=4)`; значение передаётся через
+  `DOTNET_PROCESSOR_COUNT` дочернему UVtools для `print-properties` и
+  `print-issues`. `cpu_cores=0` возвращает неограниченный режим UVtools.
+  В результат добавлено поле `cpu_cores` (effective limit или `null`).
+- Замер на `out/pws-audit-slice.pp1m` (260 слоёв, все 6 проверок):
+  - без лимита: 2.87 с, 47.8 с CPU, ~16.6 ядра;
+  - 8 ядер: 2.91 с, 16.5 с CPU; 4 ядра: 3.44 с, 10.5 с CPU;
+  - 2 ядра: 4.16 с, 8.9 с CPU.
+- End-to-end `uvcheck.check`: `cpu_cores=4` → WARN/3 issues/SHA unchanged,
+  6.87 с против 5.4 с без лимита, результат идентичен. Unit-тесты uvcheck:
+  `ALL PASS` (включая cpu-limit env).
 
 ## Раунд 114 — 2027-01-02 (облачный логин: Low integrity у venv MCP)
 

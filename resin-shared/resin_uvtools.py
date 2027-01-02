@@ -67,19 +67,38 @@ def sha256(path: str) -> str:
     return digest.hexdigest()
 
 
-def _run(args, timeout):
+def _cpu_limit_env(cpu_cores):
+    """Return a child environment limiting UVtools' .NET worker pool.
+
+    UVtools 7.2.4 has no --threads option, but it runs on .NET 11, which honors
+    DOTNET_PROCESSOR_COUNT.  None/0 keeps UVtools' own default (all processors).
+    """
+    if cpu_cores is None or cpu_cores == 0:
+        return None
+    if isinstance(cpu_cores, bool) or not isinstance(cpu_cores, int):
+        raise ValueError("cpu_cores must be a non-negative integer (0 = unlimited)")
+    if cpu_cores < 0:
+        raise ValueError("cpu_cores must be a non-negative integer (0 = unlimited)")
+    available = os.cpu_count() or cpu_cores
+    effective = max(1, min(cpu_cores, available))
+    env = os.environ.copy()
+    env["DOTNET_PROCESSOR_COUNT"] = str(effective)
+    return env
+
+
+def _run(args, timeout, cpu_cores=None):
     if args[0] in WRITE_COMMANDS:
         raise ValueError("refusing a write command in diagnostic mode: %s" % args[0])
     p = subprocess.run([uvtools_cmd(), "--no-progress", *args], capture_output=True, timeout=timeout,
-                       encoding="utf-8", errors="replace")
+                       encoding="utf-8", errors="replace", env=_cpu_limit_env(cpu_cores))
     if p.returncode != 0:
         raise RuntimeError("UVtoolsCmd %s failed (%d): %s"
                            % (args[0], p.returncode, (p.stderr or p.stdout)[-800:]))
     return p.stdout
 
 
-def properties(path: str, timeout: int = 300) -> dict:
-    out = _run(["print-properties", path], timeout)
+def properties(path: str, timeout: int = 300, cpu_cores=None) -> dict:
+    out = _run(["print-properties", path], timeout, cpu_cores=cpu_cores)
     want = ("ResolutionX", "ResolutionY", "DisplayWidth", "DisplayHeight", "LayerHeight",
             "LayerCount", "MachineName")
     props = {}
@@ -157,18 +176,22 @@ def summarize(rows, props, raft_mm=1.0, cup_warn_mm3=5.0, trap_warn_mm3=5.0, isl
 
 
 def check(path: str, raft_mm=1.0, cup_warn_mm3=5.0, trap_warn_mm3=5.0, island_warn_mm2=0.05,
-          timeout=1800, raft_pocket_max_mm3=40.0) -> dict:
+          timeout=1800, raft_pocket_max_mm3=40.0, cpu_cores=4) -> dict:
     """Run UVtools on a sliced file; return the mm-converted, raft/model-split summary.
 
     The file is hashed before and after: a diagnostic that changed the original is a failure of
-    this function, not a footnote.
+    this function, not a footnote.  cpu_cores limits UVtools' .NET worker pool (default 4
+    logical processors; 0 lets UVtools use all available processors).
     """
     path = os.path.abspath(path)
     if not os.path.isfile(path):
         raise FileNotFoundError(path)
+    limit_env = _cpu_limit_env(cpu_cores)
+    effective_cores = int(limit_env["DOTNET_PROCESSOR_COUNT"]) if limit_env else None
     before = sha256(path)
-    props = properties(path)
-    text = _run(["print-issues", path, "-i", "-r", "-s", "-p", "-e", "-t"], timeout)
+    props = properties(path, cpu_cores=cpu_cores)
+    text = _run(["print-issues", path, "-i", "-r", "-s", "-p", "-e", "-t"], timeout,
+                cpu_cores=cpu_cores)
     rows, other = parse_issues(text)
     m = re.search(r"Issues: (\d+)", text)
     reported = int(m.group(1)) if m else None
@@ -190,7 +213,7 @@ def check(path: str, raft_mm=1.0, cup_warn_mm3=5.0, trap_warn_mm3=5.0, island_wa
     after = sha256(path)
     s.update({"file": path, "machine": props.get("MachineName"), "issues_reported": reported,
               "sha256_before": before, "sha256_after": after, "unchanged": before == after,
-              "uvtools": uvtools_version()})
+              "cpu_cores": effective_cores, "uvtools": uvtools_version()})
     if not s["unchanged"]:
         s["verdict"] = "FAIL"
         s["warnings"] = ["UVtools changed the input file - the original is no longer intact"]

@@ -46,7 +46,7 @@ the in-process QObject bridge is the control channel.
 | `pw_recovery` | controls the in-app Scene File modal after an unexpected exit (`status`/`restore`/`cancel`); `restore` also auto-passes the following Open Scene dialog with Discard |
 | `pw_open_scene` | controls the Open Scene printer-configuration dialog (`status`/`discard`/`add` + OK) |
 | `pw_slice`, `pw_save_slice` | `QmlSlice.ClickSliceButton` direct call with a Slice Plate button fallback (compatibility); if `SupportModelCheckWindow` appears, selects **No, Direct Slicing** via `directSlicing()` (never implicit `ok()`/auto-support); native Save to Disk dialog for the output file |
-| `pw_check_slice` | UVtools |
+| `pw_check_slice` | UVtools; `cpu_cores` defaults to 4 logical processors via `DOTNET_PROCESSOR_COUNT` (`0` = unlimited) |
 
 Verified on `tests/models/asymmetric.stl`: import returned `{id, name, address,
 class: ModelData}`, clear returned `[]`, re-open returned one model. PWS stayed alive.
